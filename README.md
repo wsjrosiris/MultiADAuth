@@ -28,6 +28,13 @@ flowchart LR
     Lock["MultiAdAuth.CredentialProvider.dll (LogonUI)"] -->|6. LDAP(S) Verify + Shadow Mapping| Svc
 ```
 
+### Use Cases
+- **M&A, Multi-Forest & Partner Access Without AD Trusts (Domain-Joined):** A workstation joined to `corp-a.local` (`alice@corp-a.local`) needs seamless Kerberos/Negotiate/SMB/SQL SSO to resources in `corp-b.local` (`https://app.corp-b.local`, `\\files.corp-b.local\share`) without establishing cross-forest trusts.
+- **Consultants, MSPs & Contractors on Workgroup Laptops:** A standalone/workgroup Windows client connects over VPN to multiple customer ADs using Split-DNS (NRPT), Kerberos, Edge/Chrome SSO, WinRM, and SMB — without joining any customer domain.
+- **Admin Jump Hosts & Bastion Servers:** Administrators manage multiple isolated customer or Tier-0 AD environments from one Windows Server via WinRM (`trusted_hosts`), RDP (`TERMSRV`), SMB, and internal web portals.
+- **Direct Windows Lockscreen Sign-in Across Untrusted ADs:** Users pick their target AD domain directly on the Windows logon screen (**Multi-AD Sign-in**), authenticate live against that AD, get logged into a mapped local shadow desktop account, and immediately have desktop SSO active.
+- **Dev / Test / Staging AD Isolation:** Developers and QA engineers test SPNEGO/Kerberos/Windows-Auth applications across isolated `dev`, `staging`, and `lab` AD forests from one machine.
+
 ### Key Features
 - **Automatic Resource & UPN Routing:** Extracts hostnames from URLs, UNC paths (`\\server\share`), SPNs (`HTTP/...`, `cifs/...`, `MSSQLSvc/...`), UPNs, and FQDNs and routes them to the matching AD profile.
 - **No-Trust Kerberos & CredMan SSO:**
@@ -84,6 +91,13 @@ dotnet test MultiAdAuth.slnx
 | Agent-Status & Profilverwaltung (DE) | Fremdes AD hinzufügen (Auto-Discovery) |
 |---|---|
 | ![Agent Status DE](docs/images/agent-status-de.png) | ![AD hinzufügen DE](docs/images/agent-add-de.png) |
+
+### Anwendungsfälle (Use Cases)
+- **M&A, Multi-Forest & Partner-Zugriff ohne AD-Trust (Domain-Joined):** Ein Client in `corp-a.local` (`alice@corp-a.local`) greift nahtlos per Kerberos/Negotiate/SMB/SQL-SSO auf Ressourcen in `corp-b.local` (`https://app.corp-b.local`, `\\files.corp-b.local\share`) zu – ganz ohne Cross-Forest-Trust.
+- **Externe Berater, MSPs & Dienstleister mit Workgroup-Notebooks:** Ein nicht-domain-gejointes Windows-Gerät (`WORKGROUP`) greift per VPN über Split-DNS (NRPT), Kerberos, Edge/Chrome-SSO, WinRM und SMB auf verschiedene Kunden-ADs zu, ohne einer Kunden-Domäne beizutreten.
+- **Admin-Jump-Hosts & Bastion-Server:** Administratoren verwalten von einem zentralen Windows-Server aus getrennte Kunden- oder Tier-0-AD-Umgebungen per WinRM (`trusted_hosts`), RDP (`TERMSRV`), SMB und Web-Konsolen.
+- **Direkte Anmeldung am Windows-Lockscreen über fremde ADs:** Benutzer wählen am Windows-Anmeldebildschirm direkt ihre Ziel-Domäne (**Multi-AD Anmeldung**), werden live gegen dieses AD authentifiziert, über ein lokales Shadow-Konto angemeldet und erhalten sofort aktives Desktop-SSO.
+- **Entwicklung, Test & Staging in isolierten AD-Forests:** Entwickler und QA-Teams testen SPNEGO/Kerberos/Windows-Auth-Anwendungen parallel gegen getrennte `dev`-, `staging`- und `lab`-ADs von einem Arbeitsplatz aus.
 
 ### Funktionsumfang
 - **Automatische Ressourcen- & UPN-Erkennung:** Extrahiert Zielhosts aus URLs, UNC-Pfaden (`\\server\share`), SPNs (`HTTP/...`, `cifs/...`, `MSSQLSvc/...`), UPNs sowie FQDNs und ordnet sie dem passenden AD-Profil zu.
