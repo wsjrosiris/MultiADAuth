@@ -52,8 +52,9 @@ HRESULT CMultiAdCredential::Initialize(
     const std::vector<std::wstring>& domains)
 {
     _cpus = cpus;
+    _isGerman = ServiceIpcClient::IsGermanLanguage();
     _comboItems = domains;
-    _comboItems.emplace_back(OTHER_DOMAIN_LABEL);
+    _comboItems.emplace_back(GetOtherDomainLabel(_isGerman));
     _selectedDomainIdx = 0;
     return S_OK;
 }
@@ -173,9 +174,11 @@ HRESULT CMultiAdCredential::GetStringValue(DWORD dwFieldID, LPWSTR* ppwsz)
     switch (dwFieldID)
     {
     case FID_LARGE_TEXT:
-        return DupCoTaskString(L"Multi-AD Anmeldung", ppwsz);
+        return DupCoTaskString(_isGerman ? L"Multi-AD Anmeldung" : L"Multi-AD Sign-in", ppwsz);
     case FID_SMALL_TEXT:
-        return DupCoTaskString(L"Active Directory auswählen oder UPN eingeben", ppwsz);
+        return DupCoTaskString(_isGerman
+            ? L"Active Directory auswählen oder UPN eingeben"
+            : L"Select Active Directory or enter UPN", ppwsz);
     case FID_CUSTOM_DOMAIN:
         return DupCoTaskString(_customDomain.c_str(), ppwsz);
     case FID_USERNAME:
@@ -183,7 +186,7 @@ HRESULT CMultiAdCredential::GetStringValue(DWORD dwFieldID, LPWSTR* ppwsz)
     case FID_PASSWORD:
         return DupCoTaskString(_password.c_str(), ppwsz);
     case FID_SUBMIT:
-        return DupCoTaskString(L"Anmelden", ppwsz);
+        return DupCoTaskString(_isGerman ? L"Anmelden" : L"Sign in", ppwsz);
     default:
         return E_INVALIDARG;
     }
@@ -315,7 +318,9 @@ HRESULT CMultiAdCredential::GetSerialization(
     if (_username.empty() || _password.empty())
     {
         if (ppwszOptionalStatusText)
-            DupCoTaskString(L"Bitte Benutzername und Passwort eingeben.", ppwszOptionalStatusText);
+            DupCoTaskString(_isGerman
+                ? L"Bitte Benutzername und Passwort eingeben."
+                : L"Please enter username and password.", ppwszOptionalStatusText);
         if (pcpsiOptionalStatusIcon)
             *pcpsiOptionalStatusIcon = CPSI_WARNING;
         return S_OK;
@@ -325,7 +330,9 @@ HRESULT CMultiAdCredential::GetSerialization(
     if (effectiveDomain.empty() && _username.find(L'@') == std::wstring::npos && _username.find(L'\\') == std::wstring::npos)
     {
         if (ppwszOptionalStatusText)
-            DupCoTaskString(L"Bitte eine AD-Domäne auswählen/eingeben oder als UPN (user@domain) anmelden.", ppwszOptionalStatusText);
+            DupCoTaskString(_isGerman
+                ? L"Bitte eine AD-Domäne auswählen/eingeben oder als UPN (user@domain) anmelden."
+                : L"Please select/enter an AD domain or sign in using a UPN (user@domain).", ppwszOptionalStatusText);
         if (pcpsiOptionalStatusIcon)
             *pcpsiOptionalStatusIcon = CPSI_WARNING;
         return S_OK;
@@ -342,7 +349,7 @@ HRESULT CMultiAdCredential::GetSerialization(
         if (ppwszOptionalStatusText)
         {
             const wchar_t* msg = authResp.message.empty()
-                ? L"AD-Anmeldung fehlgeschlagen."
+                ? (_isGerman ? L"AD-Anmeldung fehlgeschlagen." : L"AD sign-in failed.")
                 : authResp.message.c_str();
             DupCoTaskString(msg, ppwszOptionalStatusText);
         }
@@ -358,7 +365,9 @@ HRESULT CMultiAdCredential::GetSerialization(
         if (!authResp.localPassword.empty())
             SecureZeroMemory(authResp.localPassword.data(), authResp.localPassword.size() * sizeof(wchar_t));
         if (ppwszOptionalStatusText)
-            DupCoTaskString(L"Negotiate Auth-Paket konnte nicht geladen werden.", ppwszOptionalStatusText);
+            DupCoTaskString(_isGerman
+                ? L"Negotiate Auth-Paket konnte nicht geladen werden."
+                : L"Failed to load Negotiate authentication package.", ppwszOptionalStatusText);
         if (pcpsiOptionalStatusIcon)
             *pcpsiOptionalStatusIcon = CPSI_ERROR;
         return hr;
@@ -437,7 +446,10 @@ HRESULT CMultiAdCredential::ReportResult(
     if (ntsStatus != 0 && ppwszOptionalStatusText)
     {
         wchar_t buf[256];
-        swprintf_s(buf, L"Windows-Anmeldung fehlgeschlagen (Status 0x%08X / 0x%08X).",
+        swprintf_s(buf,
+            _isGerman
+                ? L"Windows-Anmeldung fehlgeschlagen (Status 0x%08X / 0x%08X)."
+                : L"Windows sign-in failed (Status 0x%08X / 0x%08X).",
             static_cast<unsigned int>(ntsStatus),
             static_cast<unsigned int>(ntsSubstatus));
         DupCoTaskString(buf, ppwszOptionalStatusText);

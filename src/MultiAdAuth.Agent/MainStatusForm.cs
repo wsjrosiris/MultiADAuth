@@ -8,119 +8,190 @@ public sealed class MainStatusForm : Form
     private readonly DpapiVault _vault;
     private readonly LsaKerberosManager _lsaManager;
     private readonly Func<Task<SyncReport>> _syncCallback;
+    private readonly Action<AppLanguageKind> _onLanguageChanged;
 
     private readonly Label _lblHeaderStatus = new() { AutoSize = true, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
     private readonly Label _lblServiceStatus = new() { AutoSize = true };
+    private readonly ComboBox _cmbLanguage = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+    private readonly Label _lblLanguage = new() { AutoSize = true, Margin = new Padding(8, 5, 4, 0) };
+
+    private readonly TabPage _tabProfiles = new();
+    private readonly TabPage _tabTickets = new();
     private readonly ListView _lvProfiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true };
     private readonly ListView _lvTickets = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true };
-    private readonly TextBox _txtTestResource = new() { Width = 320, PlaceholderText = "https://app.corp-b.local oder \\\\srv.corp-b.local\\share" };
+
+    private readonly Button _btnAdd = new() { AutoSize = true };
+    private readonly Button _btnRemove = new() { AutoSize = true };
+    private readonly Button _btnSync = new() { AutoSize = true };
+    private readonly Button _btnTest = new() { AutoSize = true };
+    private readonly Button _btnRefreshTickets = new() { AutoSize = true };
+    private readonly Label _lblTestPrefix = new() { AutoSize = true, Margin = new Padding(0, 6, 4, 0) };
+    private readonly TextBox _txtTestResource = new() { Width = 320 };
     private readonly Label _lblTestResult = new() { AutoSize = true, ForeColor = Color.DimGray };
 
     private SyncReport? _lastReport;
+    private bool _suppressLangEvent;
 
     public MainStatusForm(
         DpapiVault vault,
         LsaKerberosManager lsaManager,
         Func<Task<SyncReport>> syncCallback,
+        Action<AppLanguageKind> onLanguageChanged,
         SyncReport? initialReport)
     {
         _vault = vault;
         _lsaManager = lsaManager;
         _syncCallback = syncCallback;
+        _onLanguageChanged = onLanguageChanged;
         _lastReport = initialReport;
 
-        Text = "Multi-AD Authentication Agent";
-        Size = new Size(920, 600);
-        MinimumSize = new Size(760, 480);
+        Size = new Size(940, 610);
+        MinimumSize = new Size(780, 480);
         StartPosition = FormStartPosition.CenterScreen;
 
-        var topPanel = new FlowLayoutPanel
+        var topContainer = new Panel { Dock = DockStyle.Top, Padding = new Padding(12, 10, 12, 6), Height = 64 };
+        var topLeft = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
-            Padding = new Padding(12, 10, 12, 6),
             AutoSize = true
         };
-        _lblHeaderStatus.Text = $"Benutzer: {AgentPipeServer.GetCurrentUserName()}  |  Status: {MachineJoinInfo.Detect().DisplayLabel}";
-        topPanel.Controls.Add(_lblHeaderStatus);
-        topPanel.Controls.Add(_lblServiceStatus);
+        topLeft.Controls.Add(_lblHeaderStatus);
+        topLeft.Controls.Add(_lblServiceStatus);
+
+        var topRight = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            FlowDirection = FlowDirection.LeftToRight,
+            AutoSize = true
+        };
+        _cmbLanguage.Items.AddRange(["Deutsch", "English"]);
+        topRight.Controls.Add(_lblLanguage);
+        topRight.Controls.Add(_cmbLanguage);
+
+        topContainer.Controls.Add(topLeft);
+        topContainer.Controls.Add(topRight);
 
         var tabs = new TabControl { Dock = DockStyle.Fill };
 
-        // Tab 1: Profiles
-        var tabProfiles = new TabPage("Verknüpfte Active Directorys");
-        _lvProfiles.Columns.Add("Anzeigename", 130);
-        _lvProfiles.Columns.Add("UPN / Konto", 190);
-        _lvProfiles.Columns.Add("Realm", 130);
-        _lvProfiles.Columns.Add("Host-Patterns", 200);
-        _lvProfiles.Columns.Add("LSA Kerberos", 110);
-        _lvProfiles.Columns.Add("CredMan", 95);
+        for (int i = 0; i < 6; i++) _lvProfiles.Columns.Add("", 140);
+        _lvProfiles.Columns[0].Width = 130;
+        _lvProfiles.Columns[1].Width = 190;
+        _lvProfiles.Columns[2].Width = 130;
+        _lvProfiles.Columns[3].Width = 200;
+        _lvProfiles.Columns[4].Width = 110;
+        _lvProfiles.Columns[5].Width = 100;
 
         var profileActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
-        var btnAdd = new Button { Text = "AD hinzufügen...", AutoSize = true };
-        var btnRemove = new Button { Text = "Entfernen", AutoSize = true };
-        var btnSync = new Button { Text = "Jetzt synchronisieren", AutoSize = true };
-        profileActions.Controls.AddRange([btnAdd, btnRemove, btnSync]);
+        profileActions.Controls.AddRange([_btnAdd, _btnRemove, _btnSync]);
 
         var testBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
-        var btnTest = new Button { Text = "Routing testen", AutoSize = true };
-        testBar.Controls.Add(new Label { Text = "Ressource testen:", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        testBar.Controls.Add(_lblTestPrefix);
         testBar.Controls.Add(_txtTestResource);
-        testBar.Controls.Add(btnTest);
+        testBar.Controls.Add(_btnTest);
         testBar.Controls.Add(_lblTestResult);
 
-        tabProfiles.Controls.Add(_lvProfiles);
-        tabProfiles.Controls.Add(testBar);
-        tabProfiles.Controls.Add(profileActions);
+        _tabProfiles.Controls.Add(_lvProfiles);
+        _tabProfiles.Controls.Add(testBar);
+        _tabProfiles.Controls.Add(profileActions);
 
-        // Tab 2: Tickets
-        var tabTickets = new TabPage("Kerberos Ticket-Cache (LSA)");
-        _lvTickets.Columns.Add("Client", 160);
-        _lvTickets.Columns.Add("Server / SPN", 240);
-        _lvTickets.Columns.Add("Realm", 130);
-        _lvTickets.Columns.Add("Gültig bis (Lokal)", 140);
-        _lvTickets.Columns.Add("KDC", 150);
+        for (int i = 0; i < 5; i++) _lvTickets.Columns.Add("", 150);
+        _lvTickets.Columns[0].Width = 170;
+        _lvTickets.Columns[1].Width = 240;
+        _lvTickets.Columns[2].Width = 130;
+        _lvTickets.Columns[3].Width = 150;
+        _lvTickets.Columns[4].Width = 150;
 
         var ticketActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
-        var btnRefreshTickets = new Button { Text = "Tickets aktualisieren", AutoSize = true };
-        ticketActions.Controls.Add(btnRefreshTickets);
-        tabTickets.Controls.Add(_lvTickets);
-        tabTickets.Controls.Add(ticketActions);
+        ticketActions.Controls.Add(_btnRefreshTickets);
+        _tabTickets.Controls.Add(_lvTickets);
+        _tabTickets.Controls.Add(ticketActions);
 
-        tabs.TabPages.Add(tabProfiles);
-        tabs.TabPages.Add(tabTickets);
+        tabs.TabPages.Add(_tabProfiles);
+        tabs.TabPages.Add(_tabTickets);
 
         Controls.Add(tabs);
-        Controls.Add(topPanel);
+        Controls.Add(topContainer);
 
-        btnAdd.Click += async (_, _) => await AddProfileAsync();
-        btnRemove.Click += async (_, _) => await RemoveSelectedProfileAsync();
-        btnSync.Click += async (_, _) => await RunSyncAsync();
-        btnTest.Click += (_, _) => TestResourceRouting();
-        btnRefreshTickets.Click += (_, _) => RefreshTickets();
+        _btnAdd.Click += async (_, _) => await AddProfileAsync();
+        _btnRemove.Click += async (_, _) => await RemoveSelectedProfileAsync();
+        _btnSync.Click += async (_, _) => await RunSyncAsync();
+        _btnTest.Click += (_, _) => TestResourceRouting();
+        _btnRefreshTickets.Click += (_, _) => RefreshTickets();
+        _cmbLanguage.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressLangEvent) return;
+            var lang = _cmbLanguage.SelectedIndex == 0 ? AppLanguageKind.German : AppLanguageKind.English;
+            _onLanguageChanged(lang);
+        };
+
+        ApplyLanguage();
+        RefreshTickets();
+    }
+
+    public void ApplyLanguage()
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(ApplyLanguage);
+            return;
+        }
+
+        _suppressLangEvent = true;
+        _cmbLanguage.SelectedIndex = AppLanguage.IsGerman ? 0 : 1;
+        _suppressLangEvent = false;
+
+        Text = AppLanguage.L("Multi-AD Authentication Agent", "Multi-AD Authentication Agent");
+        _lblLanguage.Text = AppLanguage.L("Sprache:", "Language:");
+        _lblHeaderStatus.Text = AppLanguage.L(
+            $"Benutzer: {AgentPipeServer.GetCurrentUserName()}  |  Status: {MachineJoinInfo.Detect().DisplayLabel}",
+            $"User: {AgentPipeServer.GetCurrentUserName()}  |  Status: {MachineJoinInfo.Detect().DisplayLabel}");
+
+        _tabProfiles.Text = AppLanguage.L("Verknüpfte Active Directorys", "Linked Active Directories");
+        _tabTickets.Text = AppLanguage.L("Kerberos Ticket-Cache (LSA)", "Kerberos Ticket Cache (LSA)");
+
+        _lvProfiles.Columns[0].Text = AppLanguage.L("Anzeigename", "Display Name");
+        _lvProfiles.Columns[1].Text = AppLanguage.L("UPN / Konto", "UPN / Account");
+        _lvProfiles.Columns[2].Text = "Realm";
+        _lvProfiles.Columns[3].Text = "Host-Patterns";
+        _lvProfiles.Columns[4].Text = "LSA Kerberos";
+        _lvProfiles.Columns[5].Text = "CredMan";
+
+        _lvTickets.Columns[0].Text = "Client";
+        _lvTickets.Columns[1].Text = "Server / SPN";
+        _lvTickets.Columns[2].Text = "Realm";
+        _lvTickets.Columns[3].Text = AppLanguage.L("Gültig bis (Lokal)", "Expires (Local)");
+        _lvTickets.Columns[4].Text = "KDC";
+
+        _btnAdd.Text = AppLanguage.L("AD hinzufügen...", "Add AD...");
+        _btnRemove.Text = AppLanguage.L("Entfernen", "Remove");
+        _btnSync.Text = AppLanguage.L("Jetzt synchronisieren", "Synchronize Now");
+        _btnTest.Text = AppLanguage.L("Routing testen", "Test Routing");
+        _btnRefreshTickets.Text = AppLanguage.L("Tickets aktualisieren", "Refresh Tickets");
+        _lblTestPrefix.Text = AppLanguage.L("Ressource testen:", "Test Resource:");
+        _txtTestResource.PlaceholderText = AppLanguage.L(
+            "https://app.corp-b.local oder \\\\srv.corp-b.local\\share",
+            "https://app.corp-b.local or \\\\srv.corp-b.local\\share");
 
         RefreshProfilesView();
-        RefreshTickets();
     }
 
     public void UpdateReport(SyncReport report)
     {
         _lastReport = report;
         if (InvokeRequired)
-        {
             BeginInvoke(RefreshProfilesView);
-        }
         else
-        {
             RefreshProfilesView();
-        }
     }
 
     private void RefreshProfilesView()
     {
         _lblServiceStatus.Text = _lastReport is null
-            ? "Service-Status: Noch nicht synchronisiert"
-            : $"System-Service: {(_lastReport.ServicePolicySynced ? "OK" : "Warnung")} – {_lastReport.ServicePolicyMessage} (Stand: {_lastReport.SyncedAtUtc.LocalDateTime:HH:mm:ss})";
+            ? AppLanguage.L("System-Service: Noch nicht synchronisiert", "System Service: Not synchronized yet")
+            : AppLanguage.L(
+                $"System-Service: {(_lastReport.ServicePolicySynced ? "OK" : "Warnung")} – {_lastReport.ServicePolicyMessage} (Stand: {_lastReport.SyncedAtUtc.LocalDateTime:HH:mm:ss})",
+                $"System Service: {(_lastReport.ServicePolicySynced ? "OK" : "Warning")} – {_lastReport.ServicePolicyMessage} (Updated: {_lastReport.SyncedAtUtc.LocalDateTime:HH:mm:ss})");
         _lblServiceStatus.ForeColor = _lastReport?.ServicePolicySynced == true ? Color.DarkGreen : Color.DarkOrange;
 
         _lvProfiles.Items.Clear();
@@ -133,8 +204,8 @@ public sealed class MainStatusForm : Form
             item.SubItems.Add(p.Upn);
             item.SubItems.Add(p.Realm);
             item.SubItems.Add(string.Join(", ", p.HostPatterns));
-            item.SubItems.Add(sync is null ? "-" : (sync.LsaKerberosOk ? "Aktiv" : "Fehler"));
-            item.SubItems.Add(sync is null ? "-" : (sync.CredManOk ? $"{sync.CredManEntriesWritten} Ziele" : "Fehler"));
+            item.SubItems.Add(sync is null ? "-" : (sync.LsaKerberosOk ? AppLanguage.L("Aktiv", "Active") : AppLanguage.L("Fehler", "Error")));
+            item.SubItems.Add(sync is null ? "-" : (sync.CredManOk ? AppLanguage.L($"{sync.CredManEntriesWritten} Ziele", $"{sync.CredManEntriesWritten} targets") : AppLanguage.L("Fehler", "Error")));
             _lvProfiles.Items.Add(item);
         }
     }
@@ -171,8 +242,10 @@ public sealed class MainStatusForm : Form
 
         var confirm = MessageBox.Show(
             this,
-            $"Soll das AD-Profil '{profile.Upn}' ({profile.Realm}) inklusive Session-Tickets und System-Routing entfernt werden?",
-            "Profil entfernen",
+            AppLanguage.L(
+                $"Soll das AD-Profil '{profile.Upn}' ({profile.Realm}) inklusive Session-Tickets und System-Routing entfernt werden?",
+                $"Remove AD profile '{profile.Upn}' ({profile.Realm}) including session tickets and system routing?"),
+            AppLanguage.L("Profil entfernen", "Remove Profile"),
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question);
 
@@ -198,12 +271,16 @@ public sealed class MainStatusForm : Form
         if (match is null)
         {
             _lblTestResult.ForeColor = Color.DimGray;
-            _lblTestResult.Text = "Kein passendes Fremd-AD-Profil → Standard-Domäne wird genutzt.";
+            _lblTestResult.Text = AppLanguage.L(
+                "Kein passendes Fremd-AD-Profil → Standard-Domäne wird genutzt.",
+                "No matching external AD profile → default domain will be used.");
         }
         else
         {
             _lblTestResult.ForeColor = Color.DarkGreen;
-            _lblTestResult.Text = $"Treffer: {match.Profile.Upn} (Realm {match.Profile.Realm}, Pattern '{match.MatchedPattern}')";
+            _lblTestResult.Text = AppLanguage.L(
+                $"Treffer: {match.Profile.Upn} (Realm {match.Profile.Realm}, Pattern '{match.MatchedPattern}')",
+                $"Match: {match.Profile.Upn} (Realm {match.Profile.Realm}, pattern '{match.MatchedPattern}')");
         }
     }
 }

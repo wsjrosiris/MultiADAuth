@@ -2,14 +2,16 @@ using System.Text;
 using MultiAdAuth.Core.Models;
 using MultiAdAuth.Core.Services;
 
-if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+var filteredArgs = ExtractLanguageFlag(args);
+
+if (filteredArgs.Length == 0 || filteredArgs[0] is "-h" or "--help" or "help")
 {
     PrintHelp();
     return 0;
 }
 
-var command = args[0].ToLowerInvariant();
-var rest = args[1..];
+var command = filteredArgs[0].ToLowerInvariant();
+var rest = filteredArgs[1..];
 
 var vault = new DpapiVault();
 var lsa = new LsaKerberosManager();
@@ -33,9 +35,26 @@ return command switch
     _ => UnknownCommand(command)
 };
 
+static string[] ExtractLanguageFlag(string[] inputArgs)
+{
+    var output = new List<string>(inputArgs.Length);
+    for (int i = 0; i < inputArgs.Length; i++)
+    {
+        if (inputArgs[i].Equals("--lang", StringComparison.OrdinalIgnoreCase) && i + 1 < inputArgs.Length)
+        {
+            if (AppLanguage.TryParse(inputArgs[i + 1], out var kind))
+                AppLanguage.SetSessionOverride(kind);
+            i++;
+            continue;
+        }
+        output.Add(inputArgs[i]);
+    }
+    return [.. output];
+}
+
 static void PrintHelp()
 {
-    Console.WriteLine("""
+    Console.WriteLine(AppLanguage.L("""
         Multi-AD Authentication CLI (multiad)
         =====================================
         Verwendung:
@@ -69,12 +88,50 @@ static void PrintHelp()
           --no-winrm                WinRM TrustedHosts deaktivieren
           --credssp                 RDP CredSSP-Delegierung (TERMSRV/*) aktivieren
           --password-stdin          Passwort von stdin lesen (für Automation)
-        """);
+          --lang <de|en>            Ausgabesprache erzwingen
+        """, """
+        Multi-AD Authentication CLI (multiad)
+        =====================================
+        Usage:
+          multiad discover <upn-or-fqdn>         Discover AD realm & KDCs via DNS SRV
+          multiad resolve <url|unc|fqdn|spn>     Show which AD profile matches a target
+          multiad add --upn <user@domain> [...]  Add AD account (DPAPI) & synchronize
+          multiad list                           List configured AD profiles
+          multiad remove <upn-or-realm>        Remove profile, tickets & routing
+          multiad sync                           Synchronize Service, LSA & CredMan
+          multiad tickets                        Show Kerberos ticket cache (klist)
+          multiad status                         Show Windows Service & Agent status
+          multiad purge                          Purge active session tickets/creds
+          multiad test-sso <target>              End-to-end diagnostics for URL/UNC/FQDN
+          multiad lockscreen <status|domains|install|uninstall>
+                                                 Manage Windows Lockscreen sign-in
+
+        Options for 'add':
+          --upn <user@domain>       UPN or DOMAIN\user (required)
+          --name <display-name>     Optional display name
+          --realm <REALM>           Explicit Kerberos realm (auto-discovered by default)
+          --domain <dns-domain>     Explicit DNS domain
+          --patterns <p1,p2>        Host patterns (default: *.<domain>,<domain>)
+          --kdc <host1,host2>       Explicit KDC servers
+          --kdc-proxy <https-url>   HTTPS KDC Proxy URL
+          --dns <ip1,ip2>           DNS servers for NRPT Split-DNS
+          --nrpt                    Enable NRPT Split-DNS rules
+          --no-kerb                 Disable LSA Kerberos injection
+          --no-credman              Disable Credential Manager sync
+          --no-browser              Disable Edge/Chrome allowlist
+          --no-zonemap              Disable Internet Intranet ZoneMap
+          --no-winrm                Disable WinRM TrustedHosts
+          --credssp                 Enable RDP CredSSP delegation (TERMSRV/*)
+          --password-stdin          Read password from stdin (for automation)
+          --lang <de|en>            Override output language
+        """));
 }
 
 static int UnknownCommand(string cmd)
 {
-    Console.Error.WriteLine($"Unbekannter Befehl: '{cmd}'. Nutze 'multiad --help'.");
+    Console.Error.WriteLine(AppLanguage.L(
+        $"Unbekannter Befehl: '{cmd}'. Nutze 'multiad --help'.",
+        $"Unknown command: '{cmd}'. Use 'multiad --help'."));
     return 1;
 }
 
@@ -82,29 +139,29 @@ static async Task<int> CmdDiscoverAsync(string[] args, AdDiscoveryService discov
 {
     if (args.Length == 0)
     {
-        Console.Error.WriteLine("Verwendung: multiad discover <upn-oder-fqdn>");
+        Console.Error.WriteLine(AppLanguage.L("Verwendung: multiad discover <upn-oder-fqdn>", "Usage: multiad discover <upn-or-fqdn>"));
         return 1;
     }
 
     var res = await discovery.DiscoverAsync(args[0]);
-    Console.WriteLine($"Eingabe:          {res.QueryInput}");
-    Console.WriteLine($"Ermittelte Domäne:{res.CandidateDomain}");
+    Console.WriteLine($"{AppLanguage.L("Eingabe:", "Input:")}           {res.QueryInput}");
+    Console.WriteLine($"{AppLanguage.L("Ermittelte Domäne:", "Detected Domain:")} {res.CandidateDomain}");
     Console.WriteLine($"Kerberos Realm:   {res.Realm}");
     Console.WriteLine($"Patterns:         {string.Join(", ", res.SuggestedHostPatterns)}");
 
     Console.WriteLine("KDC Endpoints:");
     if (res.KdcEndpoints.Count == 0)
-        Console.WriteLine("  (keine DNS SRV-Einträge gefunden)");
+        Console.WriteLine(AppLanguage.L("  (keine DNS SRV-Einträge gefunden)", "  (no DNS SRV records found)"));
     else
         foreach (var k in res.KdcEndpoints)
-            Console.WriteLine($"  - {k.Host}:{k.Port} (Prio {k.Priority}, Weight {k.Weight}) -> {(k.IsReachable ? "ERREICHBAR" : "NICHT ERREICHBAR")}");
+            Console.WriteLine($"  - {k.Host}:{k.Port} (Prio {k.Priority}, Weight {k.Weight}) -> {(k.IsReachable ? AppLanguage.L("ERREICHBAR", "REACHABLE") : AppLanguage.L("NICHT ERREICHBAR", "UNREACHABLE"))}");
 
     Console.WriteLine("LDAP Endpoints:");
     if (res.LdapEndpoints.Count == 0)
-        Console.WriteLine("  (keine DNS SRV-Einträge gefunden)");
+        Console.WriteLine(AppLanguage.L("  (keine DNS SRV-Einträge gefunden)", "  (no DNS SRV records found)"));
     else
         foreach (var l in res.LdapEndpoints)
-            Console.WriteLine($"  - {l.Host}:{l.Port} -> {(l.IsReachable ? "ERREICHBAR" : "NICHT ERREICHBAR")}");
+            Console.WriteLine($"  - {l.Host}:{l.Port} -> {(l.IsReachable ? AppLanguage.L("ERREICHBAR", "REACHABLE") : AppLanguage.L("NICHT ERREICHBAR", "UNREACHABLE"))}");
 
     foreach (var d in res.Diagnostics)
         Console.WriteLine($"Info: {d}");
@@ -116,7 +173,7 @@ static int CmdResolve(string[] args, DpapiVault vault)
 {
     if (args.Length == 0)
     {
-        Console.Error.WriteLine("Verwendung: multiad resolve <url|unc|fqdn|spn>");
+        Console.Error.WriteLine(AppLanguage.L("Verwendung: multiad resolve <url|unc|fqdn|spn>", "Usage: multiad resolve <url|unc|fqdn|spn>"));
         return 1;
     }
 
@@ -124,16 +181,18 @@ static int CmdResolve(string[] args, DpapiVault vault)
     var host = RoutingMatcher.ExtractTargetHost(target);
     var match = RoutingMatcher.ResolveBestMatch(target, vault.GetAllProfiles());
 
-    Console.WriteLine($"Ziel-Eingabe:  {target}");
-    Console.WriteLine($"Extrah. Host:  {host}");
+    Console.WriteLine($"{AppLanguage.L("Ziel-Eingabe:", "Target Input:")}  {target}");
+    Console.WriteLine($"{AppLanguage.L("Extrah. Host:", "Parsed Host:")}   {host}");
     if (match is null)
     {
-        Console.WriteLine("Ergebnis:      Kein Fremd-AD-Match → Windows nutzt primäre Domain.");
+        Console.WriteLine(AppLanguage.L(
+            "Ergebnis:      Kein Fremd-AD-Match → Windows nutzt primäre Domain.",
+            "Result:        No external AD match → Windows uses primary domain."));
         return 0;
     }
 
-    Console.WriteLine($"Treffer-AD:    {match.Profile.DisplayName} ({match.Profile.Realm})");
-    Console.WriteLine($"Identität:     {match.Profile.Upn}");
+    Console.WriteLine($"{AppLanguage.L("Treffer-AD:", "Matched AD:")}    {match.Profile.DisplayName} ({match.Profile.Realm})");
+    Console.WriteLine($"{AppLanguage.L("Identität:", "Identity:")}      {match.Profile.Upn}");
     Console.WriteLine($"Pattern:       {match.MatchedPattern} (Score {match.SpecificityScore})");
     return 0;
 }
@@ -147,7 +206,7 @@ static async Task<int> CmdAddAsync(
     var opts = ParseOptions(args);
     if (!opts.TryGetValue("--upn", out var upn) || string.IsNullOrWhiteSpace(upn))
     {
-        Console.Error.WriteLine("Fehler: --upn <user@domain> ist erforderlich.");
+        Console.Error.WriteLine(AppLanguage.L("Fehler: --upn <user@domain> ist erforderlich.", "Error: --upn <user@domain> is required."));
         return 1;
     }
 
@@ -178,14 +237,14 @@ static async Task<int> CmdAddAsync(
     }
     else
     {
-        Console.Write($"Passwort für {upn}: ");
+        Console.Write(AppLanguage.L($"Passwort für {upn}: ", $"Password for {upn}: "));
         password = ReadPasswordMasked();
         Console.WriteLine();
     }
 
     if (string.IsNullOrEmpty(password))
     {
-        Console.Error.WriteLine("Fehler: Passwort darf nicht leer sein.");
+        Console.Error.WriteLine(AppLanguage.L("Fehler: Passwort darf nicht leer sein.", "Error: Password cannot be empty."));
         return 1;
     }
 
@@ -209,7 +268,9 @@ static async Task<int> CmdAddAsync(
     };
 
     vault.SaveProfile(profile, password);
-    Console.WriteLine($"Profil '{profile.Upn}' (Realm {profile.Realm}) im DPAPI-Vault gespeichert.");
+    Console.WriteLine(AppLanguage.L(
+        $"Profil '{profile.Upn}' (Realm {profile.Realm}) im DPAPI-Vault gespeichert.",
+        $"Saved profile '{profile.Upn}' (Realm {profile.Realm}) to DPAPI vault."));
 
     var report = await coordinator.SyncAllAsync();
     PrintSyncReport(report);
@@ -221,13 +282,14 @@ static int CmdList(DpapiVault vault)
     var profiles = vault.GetAllProfiles();
     if (profiles.Count == 0)
     {
-        Console.WriteLine("Keine fremden AD-Profile konfiguriert.");
+        Console.WriteLine(AppLanguage.L("Keine fremden AD-Profile konfiguriert.", "No external AD profiles configured."));
         return 0;
     }
 
     foreach (var p in profiles)
     {
-        Console.WriteLine($"- [{(p.Enabled ? "AKTIV" : "AUS")}] {p.DisplayName}");
+        var state = p.Enabled ? AppLanguage.L("AKTIV", "ACTIVE") : AppLanguage.L("AUS", "OFF");
+        Console.WriteLine($"- [{state}] {p.DisplayName}");
         Console.WriteLine($"    UPN:      {p.Upn}");
         Console.WriteLine($"    Realm:    {p.Realm} (DNS: {p.DnsDomain})");
         Console.WriteLine($"    Patterns: {string.Join(", ", p.HostPatterns)}");
@@ -245,14 +307,14 @@ static async Task<int> CmdRemoveAsync(string[] args, DpapiVault vault, MultiAdSy
 {
     if (args.Length == 0)
     {
-        Console.Error.WriteLine("Verwendung: multiad remove <upn-oder-realm>");
+        Console.Error.WriteLine(AppLanguage.L("Verwendung: multiad remove <upn-oder-realm>", "Usage: multiad remove <upn-or-realm>"));
         return 1;
     }
 
     var profile = vault.FindProfileByUpnOrRealm(args[0]);
     if (profile is null)
     {
-        Console.Error.WriteLine($"Kein Profil für '{args[0]}' gefunden.");
+        Console.Error.WriteLine(AppLanguage.L($"Kein Profil für '{args[0]}' gefunden.", $"No profile found for '{args[0]}'."));
         return 1;
     }
 
@@ -265,8 +327,6 @@ static async Task<int> CmdSyncAsync(MultiAdSyncCoordinator coordinator)
 {
     var report = await coordinator.SyncAllAsync();
     PrintSyncReport(report);
-
-    // Notify running tray agent if present
     await IpcClient.SendAgentRequestAsync(new AgentRequest { Command = AgentCommand.TriggerSync });
     return 0;
 }
@@ -276,16 +336,16 @@ static int CmdTickets(LsaKerberosManager lsa)
     var tickets = lsa.QueryTicketCache();
     if (tickets.Count == 0)
     {
-        Console.WriteLine("Keine Kerberos-Tickets im aktuellen Session-Cache.");
+        Console.WriteLine(AppLanguage.L("Keine Kerberos-Tickets im aktuellen Session-Cache.", "No Kerberos tickets in current session cache."));
         return 0;
     }
 
-    Console.WriteLine($"Aktuelle LSA Kerberos-Tickets ({tickets.Count}):");
+    Console.WriteLine(AppLanguage.L($"Aktuelle LSA Kerberos-Tickets ({tickets.Count}):", $"Current LSA Kerberos tickets ({tickets.Count}):"));
     foreach (var t in tickets.OrderByDescending(x => x.IsTgt).ThenBy(x => x.ServerRealm))
     {
         Console.WriteLine($"  Client: {t.ClientName}@{t.ClientRealm}");
         Console.WriteLine($"  Server: {t.ServerName}@{t.ServerRealm}");
-        Console.WriteLine($"  Gültig: {t.StartTimeUtc.LocalDateTime:yyyy-MM-dd HH:mm} -> {t.EndTimeUtc.LocalDateTime:yyyy-MM-dd HH:mm} {(t.IsExpired ? "[ABGELAUFEN]" : "")}");
+        Console.WriteLine($"  {AppLanguage.L("Gültig:", "Valid: ")} {t.StartTimeUtc.LocalDateTime:yyyy-MM-dd HH:mm} -> {t.EndTimeUtc.LocalDateTime:yyyy-MM-dd HH:mm} {(t.IsExpired ? AppLanguage.L("[ABGELAUFEN]", "[EXPIRED]") : "")}");
         if (!string.IsNullOrWhiteSpace(t.KdcCalled))
             Console.WriteLine($"  KDC:    {t.KdcCalled}");
         Console.WriteLine();
@@ -296,12 +356,12 @@ static int CmdTickets(LsaKerberosManager lsa)
 static async Task<int> CmdStatusAsync(DpapiVault vault)
 {
     var joinInfo = MachineJoinInfo.Detect();
-    Console.WriteLine($"Computer-Status:  {joinInfo.DisplayLabel}");
-    Console.WriteLine($"Vault-Datei:      {vault.VaultFilePath}");
-    Console.WriteLine($"Profile:          {vault.GetAllProfiles().Count}");
+    Console.WriteLine($"{AppLanguage.L("Computer-Status:", "Machine Status:")}  {joinInfo.DisplayLabel}");
+    Console.WriteLine($"{AppLanguage.L("Vault-Datei:", "Vault File:")}      {vault.VaultFilePath}");
+    Console.WriteLine($"{AppLanguage.L("Profile:", "Profiles:")}          {vault.GetAllProfiles().Count}");
 
     var svc = await IpcClient.SendServiceRequestAsync(new ServiceRequest { Command = ServiceCommand.GetStatus });
-    Console.WriteLine($"Windows-Service:  {(svc.Success ? "LÄUFT" : "NICHT ERREICHBAR")} ({svc.Message})");
+    Console.WriteLine($"{AppLanguage.L("Windows-Service:", "Windows Service:")}  {(svc.Success ? AppLanguage.L("LÄUFT", "RUNNING") : AppLanguage.L("NICHT ERREICHBAR", "UNREACHABLE"))} ({svc.Message})");
     if (svc.Status is not null)
     {
         Console.WriteLine($"  Realms:         {string.Join(", ", svc.Status.ManagedRealms)}");
@@ -313,14 +373,16 @@ static async Task<int> CmdStatusAsync(DpapiVault vault)
     }
 
     var agent = await IpcClient.SendAgentRequestAsync(new AgentRequest { Command = AgentCommand.GetStatus });
-    Console.WriteLine($"User Tray-Agent:  {(agent.Success ? $"LÄUFT (PID {agent.Status?.ProcessId}, Session {agent.Status?.SessionId})" : "NICHT GESTARTET")}");
+    Console.WriteLine($"{AppLanguage.L("User Tray-Agent:", "User Tray Agent:")}  {(agent.Success ? AppLanguage.L($"LÄUFT (PID {agent.Status?.ProcessId}, Session {agent.Status?.SessionId})", $"RUNNING (PID {agent.Status?.ProcessId}, Session {agent.Status?.SessionId})") : AppLanguage.L("NICHT GESTARTET", "NOT RUNNING"))}");
     return 0;
 }
 
 static int CmdPurge(MultiAdSyncCoordinator coordinator)
 {
     coordinator.PurgeAllSessionCredentials();
-    Console.WriteLine("Alle verwalteten LSA-Extra-Credentials, Realm-Tickets & CredMan-Einträge wurden entfernt.");
+    Console.WriteLine(AppLanguage.L(
+        "Alle verwalteten LSA-Extra-Credentials, Realm-Tickets & CredMan-Einträge wurden entfernt.",
+        "All managed LSA extra credentials, realm tickets & CredMan entries were purged."));
     return 0;
 }
 
@@ -333,22 +395,24 @@ static async Task<int> CmdTestSsoAsync(
 {
     if (args.Length == 0)
     {
-        Console.Error.WriteLine("Verwendung: multiad test-sso <url|unc|fqdn|spn>");
+        Console.Error.WriteLine(AppLanguage.L("Verwendung: multiad test-sso <url|unc|fqdn|spn>", "Usage: multiad test-sso <url|unc|fqdn|spn>"));
         return 1;
     }
 
     var target = args[0];
     var host = RoutingMatcher.ExtractTargetHost(target);
     var match = RoutingMatcher.ResolveBestMatch(target, vault.GetAllProfiles());
-
     var joinInfo = MachineJoinInfo.Detect();
-    Console.WriteLine("=== Multi-AD SSO Diagnose ===");
+
+    Console.WriteLine(AppLanguage.L("=== Multi-AD SSO Diagnose ===", "=== Multi-AD SSO Diagnostics ==="));
     Console.WriteLine($"System:        {joinInfo.DisplayLabel}");
-    Console.WriteLine($"Ziel:          {target} (Host: {host})");
+    Console.WriteLine($"{AppLanguage.L("Ziel:", "Target:")}          {target} (Host: {host})");
 
     if (match is null)
     {
-        Console.WriteLine("1. Routing:    KEIN Fremd-AD-Match (Primäre Domain wird verwendet).");
+        Console.WriteLine(AppLanguage.L(
+            "1. Routing:    KEIN Fremd-AD-Match (Primäre Domain wird verwendet).",
+            "1. Routing:    NO external AD match (primary domain will be used)."));
         return 0;
     }
 
@@ -356,32 +420,34 @@ static async Task<int> CmdTestSsoAsync(
     Console.WriteLine($"1. Routing:    OK -> {p.Upn} (Realm: {p.Realm}, Pattern: {match.MatchedPattern})");
 
     var disc = await discovery.DiscoverAsync(p.DnsDomain);
-    Console.WriteLine($"2. DNS/KDC:    {(disc.IsAnyKdcReachable ? "OK" : "WARNUNG")} -> KDCs={disc.KdcEndpoints.Count}, Erreichbar={disc.IsAnyKdcReachable}");
+    Console.WriteLine($"2. DNS/KDC:    {(disc.IsAnyKdcReachable ? "OK" : AppLanguage.L("WARNUNG", "WARNING"))} -> KDCs={disc.KdcEndpoints.Count}, {AppLanguage.L("Erreichbar", "Reachable")}={disc.IsAnyKdcReachable}");
 
     var svc = await IpcClient.SendServiceRequestAsync(new ServiceRequest { Command = ServiceCommand.GetStatus });
     var realmActive = svc.Status?.ManagedRealms.Contains(p.Realm, StringComparer.OrdinalIgnoreCase) == true;
-    Console.WriteLine($"3. System-Pol: {(svc.Success && realmActive ? "OK" : "WARNUNG")} -> Service={(svc.Success ? "Läuft" : "Offline")}, Realm-Mapping={(realmActive ? "Aktiv" : "Fehlt")}");
+    Console.WriteLine($"3. System-Pol: {(svc.Success && realmActive ? "OK" : AppLanguage.L("WARNUNG", "WARNING"))} -> Service={(svc.Success ? AppLanguage.L("Läuft", "Running") : "Offline")}, Realm-Mapping={(realmActive ? AppLanguage.L("Aktiv", "Active") : AppLanguage.L("Fehlt", "Missing"))}");
 
     var tickets = lsa.QueryTicketCache();
     var matchingTickets = tickets.Where(t =>
         t.ClientRealm.Equals(p.Realm, StringComparison.OrdinalIgnoreCase) ||
         t.ServerRealm.Equals(p.Realm, StringComparison.OrdinalIgnoreCase)).ToList();
-    Console.WriteLine($"4. LSA-Cache:  {matchingTickets.Count} Ticket(s) für Realm {p.Realm} vorhanden.");
+    Console.WriteLine($"4. LSA-Cache:  {AppLanguage.L($"{matchingTickets.Count} Ticket(s) für Realm {p.Realm} vorhanden.", $"{matchingTickets.Count} ticket(s) present for realm {p.Realm}.")}");
 
     var credEntries = credMan.ListManagedCredentials()
         .Where(c => c.Comment.Contains(p.Id.ToString("N"), StringComparison.OrdinalIgnoreCase))
         .ToList();
-    Console.WriteLine($"5. CredMan:    {credEntries.Count} Session-Eintrag/Einträge aktiv.");
+    Console.WriteLine($"5. CredMan:    {AppLanguage.L($"{credEntries.Count} Session-Eintrag/Einträge aktiv.", $"{credEntries.Count} session entry/entries active.")}");
 
     if (joinInfo.IsWorkgroup)
     {
         var hasZoneMap = svc.Status?.ManagedZoneMapDomains.Count > 0;
         var hasWinRm = svc.Status?.ManagedWinRmTrustedHosts.Count > 0;
         var hasNrpt = svc.Status?.ManagedNrptRules.Count > 0;
-        Console.WriteLine($"6. Workgroup:  ZoneMap={(hasZoneMap ? "OK" : "Aus")}, WinRM-Trusted={(hasWinRm ? "OK" : "Aus")}, NRPT={(hasNrpt ? "OK" : "Nicht gesetzt")}");
+        Console.WriteLine($"6. Workgroup:  ZoneMap={(hasZoneMap ? "OK" : AppLanguage.L("Aus", "Off"))}, WinRM-Trusted={(hasWinRm ? "OK" : AppLanguage.L("Aus", "Off"))}, NRPT={(hasNrpt ? "OK" : AppLanguage.L("Nicht gesetzt", "Not set"))}");
         if (!disc.IsAnyKdcReachable && p.DnsServers.Count == 0 && p.KdcAddresses.Count == 0)
         {
-            Console.WriteLine("   Hinweis:    Auf Workgroup-Systemen sollte bei internen ADs '--dns <AD-DNS-IP>' (NRPT) oder '--kdc <KDC-Host>' angegeben werden.");
+            Console.WriteLine(AppLanguage.L(
+                "   Hinweis:    Auf Workgroup-Systemen sollte bei internen ADs '--dns <AD-DNS-IP>' (NRPT) oder '--kdc <KDC-Host>' angegeben werden.",
+                "   Tip:        On workgroup systems with private ADs, specify '--dns <AD-DNS-IP>' (NRPT) or '--kdc <KDC-Host>'."));
         }
     }
 
@@ -403,9 +469,9 @@ static async Task<int> CmdLockscreenAsync(string[] args)
             var domains = lsKey?.GetValue("Domains") as string[] ?? [];
             var enabled = (lsKey?.GetValue("Enabled") as int?) ?? 1;
 
-            Console.WriteLine($"Lockscreen Credential Provider: {(cpKey is not null ? "REGISTRIERT" : "NICHT REGISTRIERT")}");
-            Console.WriteLine($"Aktiviert (Registry):           {(enabled != 0 ? "Ja" : "Nein")}");
-            Console.WriteLine($"Auswählbare AD-Domänen:         {(domains.Length == 0 ? "(keine - freie Eingabe aktiv)" : string.Join(", ", domains))}");
+            Console.WriteLine($"Lockscreen Credential Provider: {(cpKey is not null ? AppLanguage.L("REGISTRIERT", "REGISTERED") : AppLanguage.L("NICHT REGISTRIERT", "NOT REGISTERED"))}");
+            Console.WriteLine($"{AppLanguage.L("Aktiviert (Registry):", "Enabled (Registry):")}           {(enabled != 0 ? AppLanguage.L("Ja", "Yes") : AppLanguage.L("Nein", "No"))}");
+            Console.WriteLine($"{AppLanguage.L("Auswählbare AD-Domänen:", "Selectable AD Domains:")}         {(domains.Length == 0 ? AppLanguage.L("(keine - freie Eingabe aktiv)", "(none - manual input active)") : string.Join(", ", domains))}");
             return 0;
         }
 
@@ -413,7 +479,7 @@ static async Task<int> CmdLockscreenAsync(string[] args)
         {
             if (args.Length < 2)
             {
-                Console.Error.WriteLine("Verwendung: multiad lockscreen domains <corp-b.local,corp-c.de>");
+                Console.Error.WriteLine(AppLanguage.L("Verwendung: multiad lockscreen domains <corp-b.local,corp-c.de>", "Usage: multiad lockscreen domains <corp-b.local,corp-c.de>"));
                 return 1;
             }
             var domains = SplitCsv(args[1]);
@@ -433,18 +499,17 @@ static async Task<int> CmdLockscreenAsync(string[] args)
                 ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.CredentialProvider", "bin", "x64", "Release", "MultiAdAuth.CredentialProvider.dll"));
             if (!File.Exists(dllPath))
             {
-                Console.Error.WriteLine($"DLL nicht gefunden: {dllPath}");
+                Console.Error.WriteLine(AppLanguage.L($"DLL nicht gefunden: {dllPath}", $"DLL not found: {dllPath}"));
                 return 1;
             }
 
             var rc = RunProcess("regsvr32.exe", $"/s \"{dllPath}\"");
             if (rc != 0)
             {
-                Console.Error.WriteLine($"regsvr32 fehlgeschlagen (ExitCode {rc}). Als Administrator ausführen.");
+                Console.Error.WriteLine(AppLanguage.L($"regsvr32 fehlgeschlagen (ExitCode {rc}). Als Administrator ausführen.", $"regsvr32 failed (ExitCode {rc}). Run as Administrator."));
                 return rc;
             }
 
-            // Register MultiAdAuth.Agent in HKLM Run so every shadow/mapped logon receives SSO handoff automatically
             var agentExe = opts.GetValueOrDefault("--agent")
                 ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.Agent", "bin", "Debug", "net10.0-windows", "MultiAdAuth.Agent.exe"));
             if (File.Exists(agentExe))
@@ -454,7 +519,9 @@ static async Task<int> CmdLockscreenAsync(string[] args)
                 runKey.SetValue("MultiAdAuthAgent", $"\"{agentExe}\"");
             }
 
-            Console.WriteLine($"Lockscreen Credential Provider registriert ({dllPath}).");
+            Console.WriteLine(AppLanguage.L(
+                $"Lockscreen Credential Provider registriert ({dllPath}).",
+                $"Lockscreen Credential Provider registered ({dllPath})."));
             return 0;
         }
 
@@ -479,12 +546,12 @@ static async Task<int> CmdLockscreenAsync(string[] args)
                 runKey?.DeleteValue("MultiAdAuthAgent", throwOnMissingValue: false);
             }
 
-            Console.WriteLine("Lockscreen Credential Provider entfernt.");
+            Console.WriteLine(AppLanguage.L("Lockscreen Credential Provider entfernt.", "Lockscreen Credential Provider removed."));
             return 0;
         }
 
         default:
-            Console.Error.WriteLine("Verwendung: multiad lockscreen <status|domains|install|uninstall>");
+            Console.Error.WriteLine(AppLanguage.L("Verwendung: multiad lockscreen <status|domains|install|uninstall>", "Usage: multiad lockscreen <status|domains|install|uninstall>"));
             return 1;
     }
 }
@@ -503,12 +570,12 @@ static int RunProcess(string fileName, string arguments)
 
 static void PrintSyncReport(SyncReport report)
 {
-    Console.WriteLine($"System-Service Policy Sync: {(report.ServicePolicySynced ? "OK" : "WARNUNG")} - {report.ServicePolicyMessage}");
+    Console.WriteLine($"{AppLanguage.L("System-Service Policy Sync:", "System Service Policy Sync:")} {(report.ServicePolicySynced ? "OK" : AppLanguage.L("WARNUNG", "WARNING"))} - {report.ServicePolicyMessage}");
     foreach (var p in report.Profiles)
     {
         Console.WriteLine($"  [{p.Upn} -> {p.Realm}]");
-        Console.WriteLine($"    LSA Kerberos: {(p.LsaKerberosOk ? "OK" : "FEHLER")} - {p.LsaKerberosMessage}");
-        Console.WriteLine($"    CredMan:      {(p.CredManOk ? "OK" : "FEHLER")} - {p.CredManMessage}");
+        Console.WriteLine($"    LSA Kerberos: {(p.LsaKerberosOk ? "OK" : AppLanguage.L("FEHLER", "ERROR"))} - {p.LsaKerberosMessage}");
+        Console.WriteLine($"    CredMan:      {(p.CredManOk ? "OK" : AppLanguage.L("FEHLER", "ERROR"))} - {p.CredManMessage}");
     }
 }
 

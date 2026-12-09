@@ -14,6 +14,7 @@ struct ServiceLogonResponse
 class ServiceIpcClient
 {
 public:
+    static bool IsGermanLanguage();
     static std::vector<std::wstring> ReadConfiguredDomains(bool& outEnabled);
     static ServiceLogonResponse AuthenticateForLogon(
         const std::wstring& domain,

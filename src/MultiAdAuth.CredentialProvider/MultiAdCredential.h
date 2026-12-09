@@ -57,6 +57,7 @@ private:
 
     LONG _cRef = 1;
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus = CPUS_LOGON;
+    bool _isGerman = false;
     ICredentialProviderCredentialEvents* _pCredProvCredentialEvents = nullptr;
 
     std::vector<std::wstring> _comboItems;

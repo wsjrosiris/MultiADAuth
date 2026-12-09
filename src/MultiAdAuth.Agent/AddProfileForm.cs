@@ -5,28 +5,28 @@ namespace MultiAdAuth.Agent;
 
 public sealed class AddProfileForm : Form
 {
-    private readonly TextBox _txtUpn = new() { PlaceholderText = "z. B. max@corp-b.local" };
+    private readonly TextBox _txtUpn = new() { PlaceholderText = AppLanguage.L("z. B. max@corp-b.local", "e.g. max@corp-b.local") };
     private readonly TextBox _txtPassword = new() { UseSystemPasswordChar = true };
-    private readonly TextBox _txtDisplayName = new() { PlaceholderText = "Optional, z. B. Kunde B AD" };
+    private readonly TextBox _txtDisplayName = new() { PlaceholderText = AppLanguage.L("Optional, z. B. Kunde B AD", "Optional, e.g. Partner B AD") };
     private readonly TextBox _txtRealm = new() { PlaceholderText = "CORP-B.LOCAL" };
     private readonly TextBox _txtDnsDomain = new() { PlaceholderText = "corp-b.local" };
     private readonly TextBox _txtPatterns = new() { PlaceholderText = "*.corp-b.local, corp-b.local" };
-    private readonly TextBox _txtKdcs = new() { PlaceholderText = "Optional (leer = DNS SRV)" };
-    private readonly TextBox _txtKdcProxy = new() { PlaceholderText = "Optional, z. B. https://kdc.corp-b.local/KdcProxy" };
-    private readonly TextBox _txtDnsServers = new() { PlaceholderText = "Optional für Split-DNS/NRPT, z. B. 10.20.0.10" };
+    private readonly TextBox _txtKdcs = new() { PlaceholderText = AppLanguage.L("Optional (leer = DNS SRV)", "Optional (empty = DNS SRV)") };
+    private readonly TextBox _txtKdcProxy = new() { PlaceholderText = AppLanguage.L("Optional, z. B. https://kdc.corp-b.local/KdcProxy", "Optional, e.g. https://kdc.corp-b.local/KdcProxy") };
+    private readonly TextBox _txtDnsServers = new() { PlaceholderText = AppLanguage.L("Optional für Split-DNS/NRPT, z. B. 10.20.0.10", "Optional for Split-DNS/NRPT, e.g. 10.20.0.10") };
 
-    private readonly CheckBox _chkKerberos = new() { Text = "Kerberos LSA-Injection (KerbAddExtraCredentials)", Checked = true, AutoSize = true };
-    private readonly CheckBox _chkCredMan = new() { Text = "Windows Credential Manager (SMB / RDP / NTLM-Fallback)", Checked = true, AutoSize = true };
-    private readonly CheckBox _chkBrowser = new() { Text = "Edge / Chrome SSO-Allowlist + Intranet ZoneMap", Checked = true, AutoSize = true };
-    private readonly CheckBox _chkWinRm = new() { Text = "WinRM Client TrustedHosts (für Workgroup/Untrusted)", Checked = true, AutoSize = true };
-    private readonly CheckBox _chkCredSsp = new() { Text = "RDP CredSSP-Delegierung erlauben (TERMSRV/*)", Checked = false, AutoSize = true };
-    private readonly CheckBox _chkNrpt = new() { Text = "NRPT Split-DNS-Regel aktivieren (empfohlen bei Workgroup/VPN)", Checked = false, AutoSize = true };
+    private readonly CheckBox _chkKerberos = new() { Text = AppLanguage.L("Kerberos LSA-Injection (KerbAddExtraCredentials)", "Kerberos LSA injection (KerbAddExtraCredentials)"), Checked = true, AutoSize = true };
+    private readonly CheckBox _chkCredMan = new() { Text = AppLanguage.L("Windows Credential Manager (SMB / RDP / NTLM-Fallback)", "Windows Credential Manager (SMB / RDP / NTLM fallback)"), Checked = true, AutoSize = true };
+    private readonly CheckBox _chkBrowser = new() { Text = AppLanguage.L("Edge / Chrome SSO-Allowlist + Intranet ZoneMap", "Edge / Chrome SSO allowlist + Intranet ZoneMap"), Checked = true, AutoSize = true };
+    private readonly CheckBox _chkWinRm = new() { Text = AppLanguage.L("WinRM Client TrustedHosts (für Workgroup/Untrusted)", "WinRM Client TrustedHosts (for workgroup/untrusted)"), Checked = true, AutoSize = true };
+    private readonly CheckBox _chkCredSsp = new() { Text = AppLanguage.L("RDP CredSSP-Delegierung erlauben (TERMSRV/*)", "Allow RDP CredSSP delegation (TERMSRV/*)"), Checked = false, AutoSize = true };
+    private readonly CheckBox _chkNrpt = new() { Text = AppLanguage.L("NRPT Split-DNS-Regel aktivieren (empfohlen bei Workgroup/VPN)", "Enable NRPT Split-DNS rule (recommended for workgroup/VPN)"), Checked = false, AutoSize = true };
 
     private readonly Label _lblDiscoveryStatus = new() { AutoSize = true, ForeColor = Color.DimGray };
     private readonly MachineJoinInfo _joinInfo = MachineJoinInfo.Detect();
     private readonly Button _btnDiscover = new() { Text = "Auto-Discovery", AutoSize = true };
-    private readonly Button _btnSave = new() { Text = "Speichern & Synchronisieren", AutoSize = true };
-    private readonly Button _btnCancel = new() { Text = "Abbrechen", AutoSize = true, DialogResult = DialogResult.Cancel };
+    private readonly Button _btnSave = new() { Text = AppLanguage.L("Speichern & Synchronisieren", "Save & Synchronize"), AutoSize = true };
+    private readonly Button _btnCancel = new() { Text = AppLanguage.L("Abbrechen", "Cancel"), AutoSize = true, DialogResult = DialogResult.Cancel };
 
     private readonly AdDiscoveryService _discovery = new();
 
@@ -35,7 +35,7 @@ public sealed class AddProfileForm : Form
 
     public AddProfileForm()
     {
-        Text = "Fremdes Active Directory verknüpfen";
+        Text = AppLanguage.L("Fremdes Active Directory verknüpfen", "Link External Active Directory");
         Size = new Size(650, 620);
         MinimumSize = new Size(580, 570);
         StartPosition = FormStartPosition.CenterParent;
@@ -44,8 +44,11 @@ public sealed class AddProfileForm : Form
         MinimizeBox = false;
 
         _lblDiscoveryStatus.Text = _joinInfo.IsWorkgroup
-            ? $"System: {_joinInfo.DisplayLabel} — Bei Workgroup-Clients für nicht-öffentliche ADs 'Split-DNS Server' + NRPT oder 'KDC-Server' angeben."
-            : "Tipp: UPN eingeben und 'Auto-Discovery' klicken.";
+            ? AppLanguage.L(
+                $"System: {_joinInfo.DisplayLabel} — Bei Workgroup-Clients für nicht-öffentliche ADs 'Split-DNS Server' + NRPT oder 'KDC-Server' angeben.",
+                $"System: {_joinInfo.DisplayLabel} — On workgroup clients, specify 'Split-DNS Servers' + NRPT or 'KDC Servers' for private ADs.")
+            : AppLanguage.L("Tipp: UPN eingeben und 'Auto-Discovery' klicken.", "Tip: Enter a UPN and click 'Auto-Discovery'.");
+
         if (_joinInfo.IsWorkgroup)
             _chkNrpt.Checked = true;
 
@@ -61,15 +64,15 @@ public sealed class AddProfileForm : Form
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         int row = 0;
-        AddRow(layout, row++, "UPN / Konto:", _txtUpn, _btnDiscover);
-        AddRow(layout, row++, "Passwort:", _txtPassword);
-        AddRow(layout, row++, "Anzeigename:", _txtDisplayName);
+        AddRow(layout, row++, AppLanguage.L("UPN / Konto:", "UPN / Account:"), _txtUpn, _btnDiscover);
+        AddRow(layout, row++, AppLanguage.L("Passwort:", "Password:"), _txtPassword);
+        AddRow(layout, row++, AppLanguage.L("Anzeigename:", "Display Name:"), _txtDisplayName);
         AddRow(layout, row++, "Kerberos Realm:", _txtRealm);
-        AddRow(layout, row++, "DNS-Domäne:", _txtDnsDomain);
+        AddRow(layout, row++, AppLanguage.L("DNS-Domäne:", "DNS Domain:"), _txtDnsDomain);
         AddRow(layout, row++, "Host-Patterns:", _txtPatterns);
-        AddRow(layout, row++, "KDC-Server:", _txtKdcs);
+        AddRow(layout, row++, AppLanguage.L("KDC-Server:", "KDC Servers:"), _txtKdcs);
         AddRow(layout, row++, "KDC Proxy URL:", _txtKdcProxy);
-        AddRow(layout, row++, "Split-DNS Server:", _txtDnsServers);
+        AddRow(layout, row++, AppLanguage.L("Split-DNS Server:", "Split-DNS Servers:"), _txtDnsServers);
 
         layout.Controls.Add(_chkKerberos, 1, row++);
         layout.SetColumnSpan(_chkKerberos, 2);
@@ -137,13 +140,17 @@ public sealed class AddProfileForm : Form
         if (string.IsNullOrWhiteSpace(input))
         {
             _lblDiscoveryStatus.ForeColor = Color.DarkRed;
-            _lblDiscoveryStatus.Text = "Bitte zuerst einen UPN (z. B. max@corp-b.local) eingeben.";
+            _lblDiscoveryStatus.Text = AppLanguage.L(
+                "Bitte zuerst einen UPN (z. B. max@corp-b.local) eingeben.",
+                "Please enter a UPN first (e.g. max@corp-b.local).");
             return;
         }
 
         _btnDiscover.Enabled = false;
         _lblDiscoveryStatus.ForeColor = Color.DimGray;
-        _lblDiscoveryStatus.Text = "Suche Kerberos/LDAP SRV-Einträge via DNS...";
+        _lblDiscoveryStatus.Text = AppLanguage.L(
+            "Suche Kerberos/LDAP SRV-Einträge via DNS...",
+            "Searching Kerberos/LDAP SRV records via DNS...");
 
         try
         {
@@ -159,13 +166,17 @@ public sealed class AddProfileForm : Form
 
             _lblDiscoveryStatus.ForeColor = res.IsAnyKdcReachable ? Color.DarkGreen : Color.DarkOrange;
             _lblDiscoveryStatus.Text = res.Success
-                ? $"Gefunden: {res.KdcEndpoints.Count} KDC(s), erreichbar={res.IsAnyKdcReachable}."
-                : $"Keine DNS-SRV-Records gefunden ({string.Join(" ", res.Diagnostics)}).";
+                ? AppLanguage.L(
+                    $"Gefunden: {res.KdcEndpoints.Count} KDC(s), erreichbar={res.IsAnyKdcReachable}.",
+                    $"Found: {res.KdcEndpoints.Count} KDC(s), reachable={res.IsAnyKdcReachable}.")
+                : AppLanguage.L(
+                    $"Keine DNS-SRV-Records gefunden ({string.Join(" ", res.Diagnostics)}).",
+                    $"No DNS SRV records found ({string.Join(" ", res.Diagnostics)}).");
         }
         catch (Exception ex)
         {
             _lblDiscoveryStatus.ForeColor = Color.DarkRed;
-            _lblDiscoveryStatus.Text = $"Discovery-Fehler: {ex.Message}";
+            _lblDiscoveryStatus.Text = AppLanguage.L($"Discovery-Fehler: {ex.Message}", $"Discovery error: {ex.Message}");
         }
         finally
         {
@@ -180,13 +191,19 @@ public sealed class AddProfileForm : Form
 
         if (string.IsNullOrWhiteSpace(upn))
         {
-            MessageBox.Show(this, "Bitte einen UPN oder DOMAIN\\user eingeben.", "Validierung", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this,
+                AppLanguage.L("Bitte einen UPN oder DOMAIN\\user eingeben.", "Please enter a UPN or DOMAIN\\user."),
+                AppLanguage.L("Validierung", "Validation"),
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
         if (string.IsNullOrEmpty(password))
         {
-            MessageBox.Show(this, "Bitte das Passwort für diesen AD-Account eingeben.", "Validierung", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this,
+                AppLanguage.L("Bitte das Passwort für diesen AD-Account eingeben.", "Please enter the password for this AD account."),
+                AppLanguage.L("Validierung", "Validation"),
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -227,7 +244,7 @@ public sealed class AddProfileForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, "Ungültige Eingabe", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, AppLanguage.L("Ungültige Eingabe", "Invalid Input"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

@@ -15,13 +15,19 @@ public sealed record MachineJoinInfo(MachineJoinKind Kind, string Name)
     public bool IsDomainJoined => Kind == MachineJoinKind.Domain;
     public bool IsWorkgroup => Kind is MachineJoinKind.Workgroup or MachineJoinKind.Unjoined;
 
-    public string DisplayLabel => Kind switch
+    public string DisplayLabel => GetDisplayLabel(AppLanguage.Current);
+
+    public string GetDisplayLabel(AppLanguageKind language)
     {
-        MachineJoinKind.Domain => $"AD-Domäne ({Name})",
-        MachineJoinKind.Workgroup => $"Workgroup / Nicht in Domäne ({Name})",
-        MachineJoinKind.Unjoined => "Nicht gejoint (Standalone)",
-        _ => "Unbekannt"
-    };
+        var de = language == AppLanguageKind.German;
+        return Kind switch
+        {
+            MachineJoinKind.Domain => de ? $"AD-Domäne ({Name})" : $"AD Domain ({Name})",
+            MachineJoinKind.Workgroup => de ? $"Workgroup / Nicht in Domäne ({Name})" : $"Workgroup / Non-domain ({Name})",
+            MachineJoinKind.Unjoined => de ? "Nicht gejoint (Standalone)" : "Unjoined (Standalone)",
+            _ => de ? "Unbekannt" : "Unknown"
+        };
+    }
 
     public static MachineJoinInfo Detect()
     {

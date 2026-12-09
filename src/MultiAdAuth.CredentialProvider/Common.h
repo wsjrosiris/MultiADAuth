@@ -28,25 +28,40 @@ enum MULTIAD_FIELD_ID
     FID_NUM_FIELDS = 8
 };
 
-struct FIELD_STATE_PAIR
-{
-    CREDENTIAL_PROVIDER_FIELD_STATE cpfs;
-    CREDENTIAL_PROVIDER_FIELD_INTERACTIVE_STATE cpfis;
-};
-
 static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR s_rgCredProvFieldDescriptors[FID_NUM_FIELDS] =
 {
-    { FID_TILEIMAGE,     CPFT_TILE_IMAGE,    const_cast<LPWSTR>(L"Multi-AD"),                   CPFG_CREDENTIAL_PROVIDER_LOGO },
-    { FID_LARGE_TEXT,    CPFT_LARGE_TEXT,    const_cast<LPWSTR>(L"Multi-AD Anmeldung"),         GUID_NULL },
-    { FID_SMALL_TEXT,    CPFT_SMALL_TEXT,    const_cast<LPWSTR>(L"AD-Domäne auswählen"),        GUID_NULL },
-    { FID_DOMAIN_COMBO,  CPFT_COMBOBOX,      const_cast<LPWSTR>(L"Active Directory Domäne"),    GUID_NULL },
-    { FID_CUSTOM_DOMAIN, CPFT_EDIT_TEXT,     const_cast<LPWSTR>(L"Domäne (z. B. corp-b.local)"),GUID_NULL },
-    { FID_USERNAME,      CPFT_EDIT_TEXT,     const_cast<LPWSTR>(L"Benutzername oder UPN"),      CPFG_LOGON_USERNAME },
-    { FID_PASSWORD,      CPFT_PASSWORD_TEXT, const_cast<LPWSTR>(L"Passwort"),                   CPFG_LOGON_PASSWORD },
-    { FID_SUBMIT,        CPFT_SUBMIT_BUTTON, const_cast<LPWSTR>(L"Anmelden"),                   GUID_NULL }
+    { FID_TILEIMAGE,     CPFT_TILE_IMAGE,    const_cast<LPWSTR>(L"Multi-AD"),                    CPFG_CREDENTIAL_PROVIDER_LOGO },
+    { FID_LARGE_TEXT,    CPFT_LARGE_TEXT,    const_cast<LPWSTR>(L"Multi-AD Sign-in"),            GUID_NULL },
+    { FID_SMALL_TEXT,    CPFT_SMALL_TEXT,    const_cast<LPWSTR>(L"Select AD domain"),            GUID_NULL },
+    { FID_DOMAIN_COMBO,  CPFT_COMBOBOX,      const_cast<LPWSTR>(L"Active Directory Domain"),     GUID_NULL },
+    { FID_CUSTOM_DOMAIN, CPFT_EDIT_TEXT,     const_cast<LPWSTR>(L"Domain (e.g. corp-b.local)"),  GUID_NULL },
+    { FID_USERNAME,      CPFT_EDIT_TEXT,     const_cast<LPWSTR>(L"Username or UPN"),             CPFG_LOGON_USERNAME },
+    { FID_PASSWORD,      CPFT_PASSWORD_TEXT, const_cast<LPWSTR>(L"Password"),                    CPFG_LOGON_PASSWORD },
+    { FID_SUBMIT,        CPFT_SUBMIT_BUTTON, const_cast<LPWSTR>(L"Sign in"),                     GUID_NULL }
 };
 
-static const wchar_t* const OTHER_DOMAIN_LABEL = L"Andere Domäne (manuell eingeben)...";
+inline const wchar_t* GetLocalizedFieldLabel(DWORD fieldId, bool isGerman)
+{
+    switch (fieldId)
+    {
+    case FID_TILEIMAGE:     return L"Multi-AD";
+    case FID_LARGE_TEXT:    return isGerman ? L"Multi-AD Anmeldung" : L"Multi-AD Sign-in";
+    case FID_SMALL_TEXT:    return isGerman ? L"AD-Domäne auswählen" : L"Select AD domain";
+    case FID_DOMAIN_COMBO:  return isGerman ? L"Active Directory Domäne" : L"Active Directory Domain";
+    case FID_CUSTOM_DOMAIN: return isGerman ? L"Domäne (z. B. corp-b.local)" : L"Domain (e.g. corp-b.local)";
+    case FID_USERNAME:      return isGerman ? L"Benutzername oder UPN" : L"Username or UPN";
+    case FID_PASSWORD:      return isGerman ? L"Passwort" : L"Password";
+    case FID_SUBMIT:        return isGerman ? L"Anmelden" : L"Sign in";
+    default:                return L"";
+    }
+}
+
+inline const wchar_t* GetOtherDomainLabel(bool isGerman)
+{
+    return isGerman
+        ? L"Andere Domäne (manuell eingeben)..."
+        : L"Other domain (enter manually)...";
+}
 
 inline HRESULT DupCoTaskString(const wchar_t* src, LPWSTR* ppDst)
 {

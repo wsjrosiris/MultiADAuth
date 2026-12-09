@@ -120,7 +120,8 @@ HRESULT CMultiAdProvider::GetFieldDescriptorAt(DWORD dwIndex, CREDENTIAL_PROVIDE
     pDesc->cpft = s_rgCredProvFieldDescriptors[dwIndex].cpft;
     pDesc->guidFieldType = s_rgCredProvFieldDescriptors[dwIndex].guidFieldType;
 
-    HRESULT hr = DupCoTaskString(s_rgCredProvFieldDescriptors[dwIndex].pszLabel, &pDesc->pszLabel);
+    bool isGerman = ServiceIpcClient::IsGermanLanguage();
+    HRESULT hr = DupCoTaskString(GetLocalizedFieldLabel(dwIndex, isGerman), &pDesc->pszLabel);
     if (FAILED(hr))
     {
         CoTaskMemFree(pDesc);

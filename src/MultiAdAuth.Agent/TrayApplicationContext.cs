@@ -15,6 +15,14 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly System.Windows.Forms.Timer _refreshTimer;
 
+    private readonly ToolStripMenuItem _miManage = new();
+    private readonly ToolStripMenuItem _miSync = new();
+    private readonly ToolStripMenuItem _miPurge = new();
+    private readonly ToolStripMenuItem _miLangRoot = new();
+    private readonly ToolStripMenuItem _miLangDe = new("Deutsch");
+    private readonly ToolStripMenuItem _miLangEn = new("English");
+    private readonly ToolStripMenuItem _miExit = new();
+
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private SyncReport? _lastReport;
     private MainStatusForm? _statusForm;
@@ -25,12 +33,23 @@ public sealed class TrayApplicationContext : ApplicationContext
         _coordinator = new MultiAdSyncCoordinator(_vault, _lsaManager, _credManSync);
         _pipeServer = new AgentPipeServer(HandleAgentRequestAsync);
 
+        _miManage.Click += (_, _) => ShowStatusForm();
+        _miSync.Click += async (_, _) => await SyncSafeAsync();
+        _miPurge.Click += (_, _) => PurgeSession();
+        _miLangDe.Click += (_, _) => SwitchLanguage(AppLanguageKind.German);
+        _miLangEn.Click += (_, _) => SwitchLanguage(AppLanguageKind.English);
+        _miExit.Click += (_, _) => ExitApplication();
+
+        _miLangRoot.DropDownItems.AddRange([_miLangDe, _miLangEn]);
+
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Status & AD-Konten verwalten...", null, (_, _) => ShowStatusForm());
-        menu.Items.Add("Jetzt synchronisieren", null, async (_, _) => await SyncSafeAsync());
-        menu.Items.Add("Session-Credentials entfernen (Pause)", null, (_, _) => PurgeSession());
+        menu.Items.Add(_miManage);
+        menu.Items.Add(_miSync);
+        menu.Items.Add(_miPurge);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Beenden", null, (_, _) => ExitApplication());
+        menu.Items.Add(_miLangRoot);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_miExit);
 
         _notifyIcon = new NotifyIcon
         {
@@ -41,6 +60,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         _notifyIcon.DoubleClick += (_, _) => ShowStatusForm();
 
+        ApplyTrayLanguage();
+
         SystemEvents.SessionSwitch += OnSessionSwitch;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
 
@@ -50,6 +71,27 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _pipeServer.Start();
         _ = SyncSafeAsync();
+    }
+
+    private void SwitchLanguage(AppLanguageKind language)
+    {
+        AppLanguage.SetLanguage(language);
+        ApplyTrayLanguage();
+        _statusForm?.ApplyLanguage();
+    }
+
+    private void ApplyTrayLanguage()
+    {
+        _miManage.Text = AppLanguage.L("Status & AD-Konten verwalten...", "Status & Manage AD Accounts...");
+        _miSync.Text = AppLanguage.L("Jetzt synchronisieren", "Synchronize Now");
+        _miPurge.Text = AppLanguage.L("Session-Credentials entfernen (Pause)", "Purge Session Credentials (Pause)");
+        _miLangRoot.Text = AppLanguage.L("Sprache / Language", "Language / Sprache");
+        _miLangDe.Checked = AppLanguage.IsGerman;
+        _miLangEn.Checked = !AppLanguage.IsGerman;
+        _miExit.Text = AppLanguage.L("Beenden", "Exit");
+
+        if (_lastReport is not null)
+            UpdateTrayTooltip(_lastReport);
     }
 
     private async Task<SyncReport> SyncSafeAsync()
@@ -82,8 +124,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             _vault.SaveProfile(payload.Profile, payload.AdPassword);
             _notifyIcon.ShowBalloonTip(
                 3500,
-                "Multi-AD Anmeldung",
-                $"SSO wird automatisch für {payload.Profile.Upn} ({payload.Profile.Realm}) aktiviert.",
+                AppLanguage.L("Multi-AD Anmeldung", "Multi-AD Sign-in"),
+                AppLanguage.L(
+                    $"SSO wird automatisch für {payload.Profile.Upn} ({payload.Profile.Realm}) aktiviert.",
+                    $"Activating SSO automatically for {payload.Profile.Upn} ({payload.Profile.Realm})."),
                 ToolTipIcon.Info);
         }
     }
@@ -92,7 +136,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         var okCount = report.Profiles.Count(p => p.OverallSuccess);
         var total = report.Profiles.Count;
-        var text = $"Multi-AD Auth: {okCount}/{total} ADs aktiv";
+        var text = AppLanguage.L(
+            $"Multi-AD Auth: {okCount}/{total} ADs aktiv",
+            $"Multi-AD Auth: {okCount}/{total} ADs active");
         _notifyIcon.Text = text.Length > 63 ? text[..63] : text;
     }
 
@@ -100,7 +146,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (_statusForm is null || _statusForm.IsDisposed)
         {
-            _statusForm = new MainStatusForm(_vault, _lsaManager, SyncSafeAsync, _lastReport);
+            _statusForm = new MainStatusForm(_vault, _lsaManager, SyncSafeAsync, SwitchLanguage, _lastReport);
             _statusForm.Show();
         }
         else
@@ -114,7 +160,13 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void PurgeSession()
     {
         _coordinator.PurgeAllSessionCredentials();
-        _notifyIcon.ShowBalloonTip(2500, "Multi-AD Auth", "Alle verwalteten Session-Tickets & CredMan-Einträge wurden entfernt.", ToolTipIcon.Info);
+        _notifyIcon.ShowBalloonTip(
+            2500,
+            "Multi-AD Auth",
+            AppLanguage.L(
+                "Alle verwalteten Session-Tickets & CredMan-Einträge wurden entfernt.",
+                "All managed session tickets & CredMan entries were purged."),
+            ToolTipIcon.Info);
     }
 
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)

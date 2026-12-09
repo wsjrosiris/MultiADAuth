@@ -131,6 +131,32 @@ namespace
     }
 }
 
+bool ServiceIpcClient::IsGermanLanguage()
+{
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\MultiAdAuth\\Lockscreen", 0, KEY_READ | KEY_WOW64_64KEY, &hKey) == ERROR_SUCCESS)
+    {
+        wchar_t langBuf[16] = {};
+        DWORD cb = sizeof(langBuf);
+        DWORD type = 0;
+        if (RegQueryValueExW(hKey, L"Language", nullptr, &type, reinterpret_cast<LPBYTE>(langBuf), &cb) == ERROR_SUCCESS && type == REG_SZ)
+        {
+            RegCloseKey(hKey);
+            if (_wcsicmp(langBuf, L"de") == 0) return true;
+            if (_wcsicmp(langBuf, L"en") == 0) return false;
+        }
+        else
+        {
+            RegCloseKey(hKey);
+        }
+    }
+
+    LANGID uiLang = GetUserDefaultUILanguage();
+    if (uiLang == 0)
+        uiLang = GetSystemDefaultUILanguage();
+    return PRIMARYLANGID(uiLang) == LANG_GERMAN;
+}
+
 std::vector<std::wstring> ServiceIpcClient::ReadConfiguredDomains(bool& outEnabled)
 {
     outEnabled = true;
@@ -179,7 +205,9 @@ ServiceLogonResponse ServiceIpcClient::AuthenticateForLogon(
     const wchar_t* pipeName = L"\\\\.\\pipe\\MultiAdAuth.Service.Pipe";
     if (!WaitNamedPipeW(pipeName, 3000))
     {
-        resp.message = L"MultiAdAuth.Service ist nicht gestartet (Named Pipe nicht erreichbar).";
+        resp.message = IsGermanLanguage()
+            ? L"MultiAdAuth.Service ist nicht gestartet (Named Pipe nicht erreichbar)."
+            : L"MultiAdAuth.Service is not running (Named Pipe unreachable).";
         return resp;
     }
 
@@ -194,7 +222,9 @@ ServiceLogonResponse ServiceIpcClient::AuthenticateForLogon(
 
     if (hPipe == INVALID_HANDLE_VALUE)
     {
-        resp.message = L"Verbindung zum MultiAdAuth.Service fehlgeschlagen.";
+        resp.message = IsGermanLanguage()
+            ? L"Verbindung zum MultiAdAuth.Service fehlgeschlagen."
+            : L"Failed to connect to MultiAdAuth.Service.";
         return resp;
     }
 
@@ -218,7 +248,9 @@ ServiceLogonResponse ServiceIpcClient::AuthenticateForLogon(
     if (!writeOk)
     {
         CloseHandle(hPipe);
-        resp.message = L"Fehler beim Senden der Anmeldedaten an MultiAdAuth.Service.";
+        resp.message = IsGermanLanguage()
+            ? L"Fehler beim Senden der Anmeldedaten an MultiAdAuth.Service."
+            : L"Failed to send credentials to MultiAdAuth.Service.";
         return resp;
     }
 
@@ -235,7 +267,9 @@ ServiceLogonResponse ServiceIpcClient::AuthenticateForLogon(
 
     if (responseLine.empty())
     {
-        resp.message = L"Leere Antwort vom MultiAdAuth.Service erhalten.";
+        resp.message = IsGermanLanguage()
+            ? L"Leere Antwort vom MultiAdAuth.Service erhalten."
+            : L"Received empty response from MultiAdAuth.Service.";
         return resp;
     }
 

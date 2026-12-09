@@ -52,10 +52,11 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
         IReadOnlyList<string>? configuredKdcs = null,
         CancellationToken cancellationToken = default)
     {
+        var de = IsGermanLockscreenLanguage();
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
         {
             return new AdAuthVerificationResult(false, string.Empty, string.Empty, string.Empty, string.Empty, [],
-                "Benutzername und Passwort dürfen nicht leer sein.");
+                de ? "Benutzername und Passwort dürfen nicht leer sein." : "Username and password must not be empty.");
         }
 
         string effectiveUser;
@@ -73,7 +74,8 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
         if (string.IsNullOrWhiteSpace(effectiveDomain))
         {
             return new AdAuthVerificationResult(false, string.Empty, string.Empty, string.Empty, string.Empty, [],
-                "Bitte eine Ziel-Domäne auswählen oder als UPN (user@domain.tld) anmelden.");
+                de ? "Bitte eine Ziel-Domäne auswählen oder als UPN (user@domain.tld) anmelden."
+                   : "Please select or enter a target domain, or sign in using a UPN (user@domain.tld).");
         }
 
         var dnsDomain = effectiveDomain.ToLowerInvariant();
@@ -105,12 +107,14 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
             if (ok)
             {
                 SaveOfflineVerifierIfEnabled(upn, password);
-                return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets, "AD-Anmeldung erfolgreich.");
+                return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets,
+                    de ? "AD-Anmeldung erfolgreich." : "AD authentication succeeded.");
             }
             if (invalidCreds)
             {
                 return new AdAuthVerificationResult(false, upn, effectiveUser, realm, dnsDomain, distinctTargets,
-                    "Ungültiger Benutzername oder falsches Passwort für diese AD-Domäne.");
+                    de ? "Ungültiger Benutzername oder falsches Passwort für diese AD-Domäne."
+                       : "Invalid username or password for this AD domain.");
             }
 
             // 2) Try LDAPS over 636
@@ -118,12 +122,14 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
             if (ok)
             {
                 SaveOfflineVerifierIfEnabled(upn, password);
-                return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets, "AD-Anmeldung (LDAPS) erfolgreich.");
+                return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets,
+                    de ? "AD-Anmeldung (LDAPS) erfolgreich." : "AD authentication (LDAPS) succeeded.");
             }
             if (invalidCreds)
             {
                 return new AdAuthVerificationResult(false, upn, effectiveUser, realm, dnsDomain, distinctTargets,
-                    "Ungültiger Benutzername oder falsches Passwort für diese AD-Domäne.");
+                    de ? "Ungültiger Benutzername oder falsches Passwort für diese AD-Domäne."
+                       : "Invalid username or password for this AD domain.");
             }
 
             lastNetworkError = err;
@@ -133,7 +139,8 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
         if (TryVerifyOffline(upn, password))
         {
             return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets,
-                "Offline-Anmeldung (zwischengespeicherte AD-Anmeldedaten) erfolgreich.");
+                de ? "Offline-Anmeldung (zwischengespeicherte AD-Anmeldedaten) erfolgreich."
+                   : "Offline sign-in (cached AD credentials) succeeded.");
         }
 
         return new AdAuthVerificationResult(
@@ -143,7 +150,18 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
             realm,
             dnsDomain,
             distinctTargets,
-            $"Kein Domain Controller für '{dnsDomain}' erreichbar ({lastNetworkError?.Message ?? "Netzwerk/DNS prüfen"}).");
+            de ? $"Kein Domain Controller für '{dnsDomain}' erreichbar ({lastNetworkError?.Message ?? "Netzwerk/DNS prüfen"})."
+               : $"No Domain Controller reachable for '{dnsDomain}' ({lastNetworkError?.Message ?? "check network/DNS"}).");
+    }
+
+    private bool IsGermanLockscreenLanguage()
+    {
+        var configured = _registry.GetString(LockscreenRegBase, "Language");
+        if (AppLanguage.TryParse(configured, out var kind))
+            return kind == AppLanguageKind.German;
+
+        return System.Globalization.CultureInfo.InstalledUICulture.TwoLetterISOLanguageName
+            .Equals("de", StringComparison.OrdinalIgnoreCase);
     }
 
     private static (bool Success, bool InvalidCredentials, Exception? Error) TryLdapBind(

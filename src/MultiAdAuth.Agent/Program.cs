@@ -1,3 +1,5 @@
+using MultiAdAuth.Core.Services;
+
 namespace MultiAdAuth.Agent;
 
 internal static class Program
@@ -9,7 +11,9 @@ internal static class Program
         if (!createdNew)
         {
             MessageBox.Show(
-                "Multi-AD Authentication Agent läuft bereits im Infobereich (System Tray).",
+                AppLanguage.L(
+                    "Multi-AD Authentication Agent läuft bereits im Infobereich (System Tray).",
+                    "Multi-AD Authentication Agent is already running in the system tray."),
                 "Multi-AD Auth",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
