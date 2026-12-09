@@ -1,0 +1,6 @@
+#pragma once
+#include <guiddef.h>
+
+// {8F4B3B21-6E9A-4D7F-9B12-7A4C8E51A901}
+DEFINE_GUID(CLSID_MultiAdCredentialProvider,
+    0x8f4b3b21, 0x6e9a, 0x4d7f, 0x9b, 0x12, 0x7a, 0x4c, 0x8e, 0x51, 0xa9, 0x01);

@@ -1,0 +1,92 @@
+services:
+  dc-primary:
+    build:
+      context: ./samba-dc
+    container_name: multiad-dc-primary
+    hostname: dc1
+    domainname: ad1.lab
+    cap_add:
+      - SYS_ADMIN
+      - SYS_NICE
+      - DAC_OVERRIDE
+    environment:
+      AD_REALM: "AD1.LAB"
+      AD_DOMAIN: "AD1"
+      AD_DNS_DOMAIN: "ad1.lab"
+      AD_ADMIN_PASS: "AdminPass2026!"
+      AD_TEST_USER: "alice"
+      AD_TEST_PASS: "AlicePass2026!"
+      AD_FORWARDER: "172.28.0.11"
+      ENABLE_APP_SHARE: "0"
+    networks:
+      multiad-lab:
+        ipv4_address: 172.28.0.10
+    volumes:
+      - dc-primary-data:/var/lib/samba
+
+  dc-untrusted:
+    build:
+      context: ./samba-dc
+    container_name: multiad-dc-untrusted
+    hostname: dc2
+    domainname: corp-b.local
+    cap_add:
+      - SYS_ADMIN
+      - SYS_NICE
+      - DAC_OVERRIDE
+    environment:
+      AD_REALM: "CORP-B.LOCAL"
+      AD_DOMAIN: "CORPB"
+      AD_DNS_DOMAIN: "corp-b.local"
+      AD_ADMIN_PASS: "AdminPass2026!"
+      AD_TEST_USER: "max"
+      AD_TEST_PASS: "MaxPass2026!"
+      AD_FORWARDER: "1.1.1.1"
+      ENABLE_APP_SHARE: "1"
+    networks:
+      multiad-lab:
+        ipv4_address: 172.28.0.11
+    volumes:
+      - dc-untrusted-data:/var/lib/samba
+
+  win-client:
+    image: dockurr/windows:latest
+    container_name: multiad-win-client
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    environment:
+      VERSION: "10e"
+      RAM_SIZE: "4G"
+      CPU_CORES: "2"
+      DISK_SIZE: "32G"
+      USERNAME: "Docker"
+      PASSWORD: "DockerPass2026!"
+    ports:
+      - "127.0.0.1:8008:8006"
+      - "127.0.0.1:13391:3389/tcp"
+      - "127.0.0.1:13391:3389/udp"
+      - "127.0.0.1:15987:5985"
+    volumes:
+      - win-client-storage:/storage
+      - ./dist:/data
+      - ./oem:/oem
+    networks:
+      multiad-lab:
+        ipv4_address: 172.28.0.20
+    stop_grace_period: 2m
+
+networks:
+  multiad-lab:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  dc-primary-data:
+  dc-untrusted-data:
+  win-client-storage:

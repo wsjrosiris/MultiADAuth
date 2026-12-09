@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MultiAdAuth.Agent/MultiAdAuth.Agent.csproj" />
+    <Project Path="src/MultiAdAuth.Cli/MultiAdAuth.Cli.csproj" />
+    <Project Path="src/MultiAdAuth.Core/MultiAdAuth.Core.csproj" />
+    <Project Path="src/MultiAdAuth.Service/MultiAdAuth.Service.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MultiAdAuth.Tests/MultiAdAuth.Tests.csproj" />
+  </Folder>
+</Solution>

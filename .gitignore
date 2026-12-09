@@ -1,0 +1,26 @@
+# .NET build artifacts
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.cache
+.vs/
+.vscode/
+
+# C++ / MSVC build artifacts
+src/MultiAdAuth.CredentialProvider/bin/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.dll
+*.exe
+
+# Published lab binaries (keep lab PowerShell scripts)
+lab/dist/app/
+
+# Test results & logs
+TestResults/
+*.trx
+*.log
