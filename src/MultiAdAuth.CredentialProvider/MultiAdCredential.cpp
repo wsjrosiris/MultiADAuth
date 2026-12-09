@@ -78,10 +78,9 @@ HRESULT CMultiAdCredential::QueryInterface(REFIID riid, void** ppv)
     *ppv = nullptr;
 
     if (IsEqualIID(riid, IID_IUnknown) ||
-        IsEqualIID(riid, IID_ICredentialProviderCredential) ||
-        IsEqualIID(riid, IID_ICredentialProviderCredential2))
+        IsEqualIID(riid, IID_ICredentialProviderCredential))
     {
-        *ppv = static_cast<ICredentialProviderCredential2*>(this);
+        *ppv = static_cast<ICredentialProviderCredential*>(this);
         AddRef();
         return S_OK;
     }
@@ -199,14 +198,19 @@ HRESULT CMultiAdCredential::GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp)
     if (dwFieldID != FID_TILEIMAGE)
         return E_INVALIDARG;
 
-    // Create a clean 128x128 system shield icon bitmap for the Windows tile
-    HICON hIcon = LoadIconW(nullptr, IDI_SHIELD);
-    if (!hIcon)
-        return E_FAIL;
+    // Create a clean 128x128 32-bit DIB shield tile bitmap (reliable on Winlogon secure desktop)
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = 128;
+    bmi.bmiHeader.biHeight = -128;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
 
+    void* pvBits = nullptr;
     HDC hdcScreen = GetDC(nullptr);
     HDC hdcMem = CreateCompatibleDC(hdcScreen);
-    HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, 128, 128);
+    HBITMAP hbm = CreateDIBSection(hdcScreen, &bmi, DIB_RGB_COLORS, &pvBits, nullptr, 0);
     if (hbm && hdcMem)
     {
         HGDIOBJ hOld = SelectObject(hdcMem, hbm);
@@ -214,7 +218,9 @@ HRESULT CMultiAdCredential::GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp)
         HBRUSH hBrush = CreateSolidBrush(RGB(28, 72, 130));
         FillRect(hdcMem, &rc, hBrush);
         DeleteObject(hBrush);
-        DrawIconEx(hdcMem, 32, 32, hIcon, 64, 64, 0, nullptr, DI_NORMAL);
+        HICON hIcon = LoadIconW(nullptr, IDI_SHIELD);
+        if (hIcon)
+            DrawIconEx(hdcMem, 32, 32, hIcon, 64, 64, 0, nullptr, DI_NORMAL);
         SelectObject(hdcMem, hOld);
         *phbmp = hbm;
     }
@@ -458,12 +464,4 @@ HRESULT CMultiAdCredential::ReportResult(
     }
 
     return S_OK;
-}
-
-HRESULT CMultiAdCredential::GetUserSid(LPWSTR* sid)
-{
-    if (!sid) return E_POINTER;
-    *sid = nullptr;
-    // Return S_FALSE so Windows 10/11 displays a dedicated "Multi-AD Anmeldung" tile on the Lockscreen
-    return S_FALSE;
 }

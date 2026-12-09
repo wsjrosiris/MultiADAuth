@@ -2,7 +2,7 @@
 #include "Common.h"
 #include "ServiceIpcClient.h"
 
-class CMultiAdCredential final : public ICredentialProviderCredential2
+class CMultiAdCredential final : public ICredentialProviderCredential
 {
 public:
     CMultiAdCredential();
@@ -45,9 +45,6 @@ public:
         NTSTATUS ntsSubstatus,
         LPWSTR* ppwszOptionalStatusText,
         CREDENTIAL_PROVIDER_STATUS_ICON* pcpsiOptionalStatusIcon) override;
-
-    // ICredentialProviderCredential2
-    IFACEMETHODIMP GetUserSid(LPWSTR* sid) override;
 
 private:
     ~CMultiAdCredential();

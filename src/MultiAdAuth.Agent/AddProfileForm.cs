@@ -25,7 +25,7 @@ public sealed class AddProfileForm : Form
     private readonly Label _lblDiscoveryStatus = new() { AutoSize = true, ForeColor = Color.DimGray };
     private readonly MachineJoinInfo _joinInfo = MachineJoinInfo.Detect();
     private readonly Button _btnDiscover = new() { Text = "Auto-Discovery", AutoSize = true };
-    private readonly Button _btnSave = new() { Text = AppLanguage.L("Speichern & Synchronisieren", "Save & Synchronize"), AutoSize = true };
+    private readonly Button _btnSave = new() { Text = AppLanguage.L("Speichern && Synchronisieren", "Save && Synchronize"), AutoSize = true };
     private readonly Button _btnCancel = new() { Text = AppLanguage.L("Abbrechen", "Cancel"), AutoSize = true, DialogResult = DialogResult.Cancel };
 
     private readonly AdDiscoveryService _discovery = new();

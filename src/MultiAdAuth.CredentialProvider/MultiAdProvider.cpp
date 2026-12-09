@@ -42,13 +42,6 @@ HRESULT CMultiAdProvider::QueryInterface(REFIID riid, void** ppv)
         return S_OK;
     }
 
-    if (IsEqualIID(riid, IID_ICredentialProviderSetUserArray))
-    {
-        *ppv = static_cast<ICredentialProviderSetUserArray*>(this);
-        AddRef();
-        return S_OK;
-    }
-
     return E_NOINTERFACE;
 }
 
@@ -152,9 +145,4 @@ HRESULT CMultiAdProvider::GetCredentialAt(DWORD dwIndex, ICredentialProviderCred
         return E_INVALIDARG;
 
     return _pCredential->QueryInterface(IID_PPV_ARGS(ppcpc));
-}
-
-HRESULT CMultiAdProvider::SetUserArray(ICredentialProviderUserArray*)
-{
-    return S_OK;
 }

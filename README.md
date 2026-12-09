@@ -1,6 +1,6 @@
 # MultiADAuth
 
-**Bilingual:** [English](#english) | [Deutsch](#deutsch)
+**Bilingual:** [English](#english) | [Deutsch](#deutsch) | 📖 **[Step-by-Step Guide & Screenshots](docs/GUIDE.md)**
 
 ---
 
@@ -8,6 +8,25 @@
 ## 🇬🇧 English
 
 **MultiADAuth** is a lightweight Windows Agent + privileged Windows Service + native Windows Credential Provider built on **.NET 10** and **C++17**, enabling both **domain-joined** and **non-domain-joined (Workgroup / Standalone)** Windows clients and servers to authenticate seamlessly via SSO (Kerberos, NTLM/Credential Manager, HTTP Negotiate, SMB, WinRM, and RDP) against multiple **untrusted Active Directory forests/domains** — without AD trusts and without injecting custom DLLs into `lsass.exe` (fully compatible with **Credential Guard** and **LSA Protection / `RunAsPPL`**).
+
+### Screenshots
+
+| Windows Lockscreen (`Multi-AD Sign-in`) | Agent Status & Profile Manager |
+|---|---|
+| ![Windows Lockscreen](docs/images/lockscreen-en.png) | ![Agent Status EN](docs/images/agent-status-en.png) |
+
+### How It Works
+
+```mermaid
+flowchart LR
+    App["App / Browser / SMB / RDP / WinRM"] -->|1. SSPI Negotiate / Kerberos| WinLsa["Windows LSA (kerberos.dll & CredMan)"]
+    WinLsa -->|2. HostToRealm + KdcNames| Reg["HKLM Kerberos & Browser Policies"]
+    WinLsa -->|3. TGT / TGS Request| KDC["Untrusted AD KDC (Port 88 / KDC Proxy)"]
+    Agent["MultiAdAuth.Agent (User Session)"] -->|4. KerbAddExtraCredentials & CredWriteW| WinLsa
+    Agent -->|5. Named Pipe IPC| Svc["MultiAdAuth.Service (LocalSystem)"]
+    Svc --> Reg
+    Lock["MultiAdAuth.CredentialProvider.dll (LogonUI)"] -->|6. LDAP(S) Verify + Shadow Mapping| Svc
+```
 
 ### Key Features
 - **Automatic Resource & UPN Routing:** Extracts hostnames from URLs, UNC paths (`\\server\share`), SPNs (`HTTP/...`, `cifs/...`, `MSSQLSvc/...`), UPNs, and FQDNs and routes them to the matching AD profile.
@@ -31,31 +50,27 @@
 | `tests/MultiAdAuth.Tests` | xUnit test suite |
 | `lab/` | Isolated Docker test lab (2 untrusted Samba AD DCs + Windows 10 Enterprise VM) |
 
-### Build & Test
+### Quick Start (Build & Install)
 ```powershell
 # 1. Build & test .NET 10 solution
 dotnet build MultiAdAuth.slnx
 dotnet test MultiAdAuth.slnx
 
-# 2. Build native x64 Credential Provider DLL (requires Visual Studio Build Tools / MSVC + Windows SDK)
+# 2. Build native x64 Credential Provider DLL (Visual Studio Build Tools / MSVC + Windows SDK)
 .\src\MultiAdAuth.CredentialProvider\build.bat
-```
 
-### Installation on a Target Windows Machine (as Administrator)
-```powershell
-# 1. Install and start the privileged policy service
+# 3. Install & start privileged service (as Administrator)
 .\src\MultiAdAuth.Service\bin\Debug\net10.0-windows\MultiAdAuth.Service.exe --install
 
-# 2. Add an untrusted AD profile in the user session (with optional Split-DNS for workgroups/VPNs)
+# 4. Link an untrusted AD profile (in user session)
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe add --upn max@corp-b.local --dns 10.20.0.10 --kdc dc01.corp-b.local
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe test-sso https://app.corp-b.local
-.\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe tickets
 
-# 3. Optional: Configure selectable domains and register the Windows Lockscreen Credential Provider
+# 5. Optional: Register Windows Lockscreen Credential Provider (as Administrator)
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe lockscreen domains corp-b.local,ad1.lab
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe lockscreen install
 ```
-*(To uninstall: `multiad.exe lockscreen uninstall` and `MultiAdAuth.Service.exe --uninstall`.)*
+👉 Full step-by-step instructions, screenshots, and troubleshooting: **[docs/GUIDE.md](docs/GUIDE.md#english)**
 
 ---
 
@@ -63,6 +78,12 @@ dotnet test MultiAdAuth.slnx
 ## 🇩🇪 Deutsch
 
 **MultiADAuth** ist ein leichtgewichtiger Windows-Agent + privilegierter Windows-Dienst + nativer Windows Credential Provider auf Basis von **.NET 10** und **C++17**. Damit können sich sowohl **domain-gejointe** als auch **nicht-domain-gejointe (Workgroup-/Standalone-)** Windows-Clients und -Server **automatisch und ohne AD-Trust** per SSO (Kerberos, NTLM/Credential Manager, HTTP Negotiate, SMB, WinRM und RDP) gegen beliebige Active-Directory-Domänen authentifizieren – vollständig kompatibel mit **Credential Guard** und **LSA Protection (`RunAsPPL`)**, da keine eigene DLL in `lsass.exe` geladen wird.
+
+### Screenshots
+
+| Agent-Status & Profilverwaltung (DE) | Fremdes AD hinzufügen (Auto-Discovery) |
+|---|---|
+| ![Agent Status DE](docs/images/agent-status-de.png) | ![AD hinzufügen DE](docs/images/agent-add-de.png) |
 
 ### Funktionsumfang
 - **Automatische Ressourcen- & UPN-Erkennung:** Extrahiert Zielhosts aus URLs, UNC-Pfaden (`\\server\share`), SPNs (`HTTP/...`, `cifs/...`, `MSSQLSvc/...`), UPNs sowie FQDNs und ordnet sie dem passenden AD-Profil zu.
@@ -75,39 +96,24 @@ dotnet test MultiAdAuth.slnx
 - **Windows-Lockscreen-Anmeldung (`MultiAdAuth.CredentialProvider.dll`):** Natives C++ x64 COM-Modul für den Windows-Anmelde-/Sperrbildschirm (`LogonUI.exe`) mit Domänen-Auswahl und freier Domänen-Eingabe. Prüft Zugangsdaten live per LDAP(S) gegen das gewählte AD, mappt oder erstellt automatisch ein deterministisches lokales Shadow-Konto (`ma_<user>_<hash>`) und übergibt die AD-Credentials per One-Time-Handoff an `MultiAdAuth.Agent` für sofortiges Desktop-SSO.
 - **Zweisprachig (Deutsch / Englisch):** Automatische Erkennung der Windows-UI-Sprache sowie Live-Umschaltung im Tray-Agent (`Sprache / Language`), `--lang de|en` in der CLI und optional `HKLM\SOFTWARE\MultiAdAuth\Lockscreen\Language` (`de` / `en`) für den Lockscreen.
 
-### Projektstruktur
-| Komponente | Beschreibung |
-|---|---|
-| `src/MultiAdAuth.Core` | DPAPI-Vault, DNS-SRV-Discovery, RoutingMatcher, LSA-Kerberos- & CredMan-Interop, DE/EN-Lokalisierung |
-| `src/MultiAdAuth.Service` | `LocalSystem`-Windows-Dienst für Kerberos-, NRPT-, Browser-/Workgroup-Policies, LDAP-AD-Logon-Prüfung, lokales Shadow-Provisioning & One-Time-Handoff |
-| `src/MultiAdAuth.Agent` | User-Session Tray-Anwendung mit DE/EN-Umschaltung, Profilverwaltung, Ticket-Anzeige und Auto-Refresh bei Unlock/VPN |
-| `src/MultiAdAuth.Cli` | `multiad.exe` CLI für Discovery, Einrichtung, Routing-Prüfung, Ticket-Cache (`klist`), Diagnose & Lockscreen-Verwaltung |
-| `src/MultiAdAuth.CredentialProvider` | Native C++ x64 COM-DLL für den Windows-Anmelde-/Sperrbildschirm |
-| `tests/MultiAdAuth.Tests` | xUnit-Testsuite |
-| `lab/` | Isoliertes Docker-Testlab (2 nicht vertrauenswürdige Samba-AD-DCs + Windows-10-Enterprise-VM) |
-
-### Build & Tests
+### Schnellstart (Build & Einrichtung)
 ```powershell
 # 1. .NET-10-Solution bauen & testen
 dotnet build MultiAdAuth.slnx
 dotnet test MultiAdAuth.slnx
 
-# 2. Native x64 Credential-Provider-DLL kompilieren (benötigt Visual Studio Build Tools / MSVC + Windows SDK)
+# 2. Native x64 Credential-Provider-DLL kompilieren (Visual Studio Build Tools / MSVC + Windows SDK)
 .\src\MultiAdAuth.CredentialProvider\build.bat
-```
 
-### Einrichtung auf einem Zielsystem (als Administrator)
-```powershell
-# 1. Privilegierten Windows-Dienst installieren & starten
+# 3. Privilegierten Windows-Dienst installieren & starten (als Administrator)
 .\src\MultiAdAuth.Service\bin\Debug\net10.0-windows\MultiAdAuth.Service.exe --install
 
-# 2. Fremdes AD im Benutzerkontext verknüpfen (bei Workgroup/VPN optional mit --dns / --kdc)
+# 4. Fremdes AD verknüpfen (im Benutzerkontext)
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe add --upn max@corp-b.local --dns 10.20.0.10 --kdc dc01.corp-b.local
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe test-sso https://app.corp-b.local
-.\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe tickets
 
-# 3. Optional: Domänen für den Lockscreen setzen & Credential Provider registrieren
+# 5. Optional: Windows Lockscreen Credential Provider registrieren (als Administrator)
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe lockscreen domains corp-b.local,ad1.lab
 .\src\MultiAdAuth.Cli\bin\Debug\net10.0-windows\multiad.exe lockscreen install
 ```
-*(Rückbau jederzeit über `multiad.exe lockscreen uninstall` und `MultiAdAuth.Service.exe --uninstall`.)*
+👉 Ausführliche Schritt-für-Schritt-Anleitung, Screenshots und Fehlerdiagnose: **[docs/GUIDE.md](docs/GUIDE.md#deutsch)**

@@ -2,7 +2,7 @@
 #include "Common.h"
 #include "MultiAdCredential.h"
 
-class CMultiAdProvider final : public ICredentialProvider, public ICredentialProviderSetUserArray
+class CMultiAdProvider final : public ICredentialProvider
 {
 public:
     CMultiAdProvider();
@@ -21,9 +21,6 @@ public:
     IFACEMETHODIMP GetFieldDescriptorAt(DWORD dwIndex, CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR** ppcpfd) override;
     IFACEMETHODIMP GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* pbAutoLogonWithDefault) override;
     IFACEMETHODIMP GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential** ppcpc) override;
-
-    // ICredentialProviderSetUserArray
-    IFACEMETHODIMP SetUserArray(ICredentialProviderUserArray* users) override;
 
 private:
     ~CMultiAdProvider();

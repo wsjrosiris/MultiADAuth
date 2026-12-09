@@ -82,7 +82,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void ApplyTrayLanguage()
     {
-        _miManage.Text = AppLanguage.L("Status & AD-Konten verwalten...", "Status & Manage AD Accounts...");
+        _miManage.Text = AppLanguage.L("Status && AD-Konten verwalten...", "Status && Manage AD Accounts...");
         _miSync.Text = AppLanguage.L("Jetzt synchronisieren", "Synchronize Now");
         _miPurge.Text = AppLanguage.L("Session-Credentials entfernen (Pause)", "Purge Session Credentials (Pause)");
         _miLangRoot.Text = AppLanguage.L("Sprache / Language", "Language / Sprache");
