@@ -4,9 +4,21 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>..\..\assets\multiad.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\multiad.ico" LogicalName="MultiAdAuth.Agent.multiad.ico" />
+    <EmbeddedResource Include="..\..\assets\multiad.png" LogicalName="MultiAdAuth.Agent.multiad.png" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MultiAdAuth.Core\MultiAdAuth.Core.csproj" />

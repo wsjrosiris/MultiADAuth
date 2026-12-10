@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>MultiAdAuth.Service</UserSecretsId>
+    <ApplicationIcon>..\..\assets\multiad.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

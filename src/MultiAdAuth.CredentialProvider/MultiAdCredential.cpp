@@ -1,5 +1,6 @@
 #include "MultiAdCredential.h"
 #include "Guids.h"
+#include "resource.h"
 #include <wincred.h>
 
 extern HINSTANCE g_hInst;
@@ -198,7 +199,15 @@ HRESULT CMultiAdCredential::GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp)
     if (dwFieldID != FID_TILEIMAGE)
         return E_INVALIDARG;
 
-    // Create a clean 128x128 32-bit DIB shield tile bitmap (reliable on Winlogon secure desktop)
+    HBITMAP hbmRes = static_cast<HBITMAP>(
+        LoadImageW(g_hInst, MAKEINTRESOURCEW(IDB_TILE_IMAGE), IMAGE_BITMAP, 128, 128, LR_CREATEDIBSECTION));
+    if (hbmRes)
+    {
+        *phbmp = hbmRes;
+        return S_OK;
+    }
+
+    // Fallback: Create a clean 128x128 32-bit DIB shield tile bitmap
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = 128;

@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>multiad</AssemblyName>
+    <ApplicationIcon>..\..\assets\multiad.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

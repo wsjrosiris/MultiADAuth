@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/multiad.png" width="120" alt="MultiADAuth Logo" />
+</p>
+
 # MultiADAuth
 
 **Bilingual:** [English](#english) | [Deutsch](#deutsch) | 📖 **[Step-by-Step Guide & Screenshots](docs/GUIDE.md)**
@@ -19,13 +23,13 @@
 
 ```mermaid
 flowchart LR
-    App["App / Browser / SMB / RDP / WinRM"] -->|1. SSPI Negotiate / Kerberos| WinLsa["Windows LSA (kerberos.dll & CredMan)"]
-    WinLsa -->|2. HostToRealm + KdcNames| Reg["HKLM Kerberos & Browser Policies"]
-    WinLsa -->|3. TGT / TGS Request| KDC["Untrusted AD KDC (Port 88 / KDC Proxy)"]
-    Agent["MultiAdAuth.Agent (User Session)"] -->|4. KerbAddExtraCredentials & CredWriteW| WinLsa
-    Agent -->|5. Named Pipe IPC| Svc["MultiAdAuth.Service (LocalSystem)"]
+    App["App / Browser / SMB / RDP / WinRM"] -->|"1. SSPI Negotiate / Kerberos"| WinLsa["Windows LSA (kerberos.dll & CredMan)"]
+    WinLsa -->|"2. HostToRealm + KdcNames"| Reg["HKLM Kerberos & Browser Policies"]
+    WinLsa -->|"3. TGT / TGS Request"| KDC["Untrusted AD KDC (Port 88 / KDC Proxy)"]
+    Agent["MultiAdAuth.Agent (User Session)"] -->|"4. KerbAddExtraCredentials & CredWriteW"| WinLsa
+    Agent -->|"5. Named Pipe IPC"| Svc["MultiAdAuth.Service (LocalSystem)"]
     Svc --> Reg
-    Lock["MultiAdAuth.CredentialProvider.dll (LogonUI)"] -->|6. LDAP(S) Verify + Shadow Mapping| Svc
+    Lock["MultiAdAuth.CredentialProvider.dll (LogonUI)"] -->|"6. LDAPS Verify + Shadow Mapping"| Svc
 ```
 
 ### Use Cases
