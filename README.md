@@ -47,15 +47,15 @@ flowchart LR
   - Syncs session-scoped fallback targets (`*.domain`, `domain`, `TERMSRV/<host>`) into Windows Credential Manager (`CredWriteW`).
 - **Workgroup & Standalone Support:** Automatically detects Workgroup vs. Domain join status (`NetGetJoinInformation`) and configures NRPT Split-DNS rules (`DnsPolicyConfig`), Internet Intranet `ZoneMap\Domains`, WinRM `trusted_hosts`, and optional RDP CredSSP delegation (`TERMSRV/*`).
 - **Browser SSO:** Updates `AuthServerAllowlist` and `AuthNegotiateDelegateAllowlist` for Microsoft Edge and Google Chrome while preserving pre-existing corporate policies.
-- **Windows Lockscreen Domain Picker (`MultiAdAuth.CredentialProvider.dll`):** Native C++ x64 COM Credential Provider displaying a **Multi-AD Sign-in** tile on the Windows logon/unlock screen (`LogonUI.exe`). Verifies credentials live via LDAP(S) against the chosen untrusted AD, maps or provisions a deterministic local shadow account (`ma_<user>_<hash>`), and securely hands off the verified AD credentials to `MultiAdAuth.Agent` for immediate desktop SSO.
+- **Windows Lockscreen Domain Picker (`MultiAdAuth.CredentialProvider.dll`):** Native C++ x64 COM Credential Provider displaying a **Multi-AD Sign-in** tile on the Windows logon/unlock screen (`LogonUI.exe`). Verifies credentials live (LDAPS preferred, Negotiate Signing/Sealing fallback) against allowlisted untrusted ADs, maps or provisions a non-admin local shadow account (`ma_<user>_<hash>`) with ACL/DPAPI-protected secrets, and hands off AD credentials via a SID-scoped single-claim IPC flow to `MultiAdAuth.Agent`.
 - **Bilingual UI & CLI (English / German):** Automatically detects the Windows UI language and supports live language switching in the Tray Agent (`Language / Sprache`), `--lang en|de` in the CLI, and `HKLM\SOFTWARE\MultiAdAuth\Lockscreen\Language` (`en` / `de`) for the Lockscreen Credential Provider.
 
 ### Repository Structure
 | Component | Description |
 |---|---|
 | `src/MultiAdAuth.Core` | DPAPI user vault, DNS SRV discovery, routing matcher, LSA Kerberos & CredMan P/Invoke, bilingual localization |
-| `src/MultiAdAuth.Service` | `LocalSystem` Windows Service managing HKLM Kerberos, NRPT, Browser/Workgroup policies, LDAP AD logon verification, local shadow provisioning, and single-claim SSO handoff |
-| `src/MultiAdAuth.Agent` | User-session system tray app with live DE/EN switcher, profile manager, ticket viewer, and unlock/VPN auto-refresh |
+| `src/MultiAdAuth.Service` | `LocalSystem` Windows Service managing HKLM Kerberos, NRPT, Browser/Workgroup policies, LDAPS-first AD verification, ACL-protected shadow provisioning, and SID-scoped SSO handoff |
+| `src/MultiAdAuth.Agent` | Modern WPF Fluent UI & system tray app with Light/Dark theme, live DE/EN switcher, profile edit/pause/routing tester, ticket viewer, and diagnostics |
 | `src/MultiAdAuth.Cli` | `multiad.exe` CLI for discovery, enrollment, routing checks, ticket inspection (`klist`), diagnostics, and lockscreen management |
 | `src/MultiAdAuth.CredentialProvider` | Native x64 C++ COM Credential Provider DLL for Windows Logon & Unlock |
 | `tests/MultiAdAuth.Tests` | xUnit test suite |
@@ -111,7 +111,7 @@ dotnet test MultiAdAuth.slnx
   - Synchronisiert session-gebundene Fallback-Ziele (`*.domain`, `domain`, `TERMSRV/<host>`) in den Windows Credential Manager (`CredWriteW`).
 - **Workgroup- & Standalone-Unterstützung:** Erkennt automatisch Workgroup vs. Domain-Join (`NetGetJoinInformation`) und konfiguriert bei Bedarf NRPT Split-DNS (`DnsPolicyConfig`), Intranet-`ZoneMap\Domains`, WinRM `trusted_hosts` sowie optionale RDP-CredSSP-Delegierung (`TERMSRV/*`).
 - **Browser-SSO:** Pflegt `AuthServerAllowlist` & `AuthNegotiateDelegateAllowlist` für Microsoft Edge und Google Chrome unter Beibehaltung bestehender Firmen-GPOs.
-- **Windows-Lockscreen-Anmeldung (`MultiAdAuth.CredentialProvider.dll`):** Natives C++ x64 COM-Modul für den Windows-Anmelde-/Sperrbildschirm (`LogonUI.exe`) mit Domänen-Auswahl und freier Domänen-Eingabe. Prüft Zugangsdaten live per LDAP(S) gegen das gewählte AD, mappt oder erstellt automatisch ein deterministisches lokales Shadow-Konto (`ma_<user>_<hash>`) und übergibt die AD-Credentials per One-Time-Handoff an `MultiAdAuth.Agent` für sofortiges Desktop-SSO.
+- **Windows-Lockscreen-Anmeldung (`MultiAdAuth.CredentialProvider.dll`):** Natives C++ x64 COM-Modul für den Windows-Anmelde-/Sperrbildschirm (`LogonUI.exe`) mit Domänen-Auswahl und freier Domänen-Eingabe. Prüft Zugangsdaten live (LDAPS bevorzugt, Negotiate Signing/Sealing als Fallback) gegen freigegebene ADs, mappt oder erstellt ein nicht-administratives lokales Shadow-Konto (`ma_<user>_<hash>`) mit ACL-/DPAPI-geschütztem Secret und übergibt die AD-Credentials SID-gebunden per One-Time-Handoff an `MultiAdAuth.Agent`.
 - **Zweisprachig (Deutsch / Englisch):** Automatische Erkennung der Windows-UI-Sprache sowie Live-Umschaltung im Tray-Agent (`Sprache / Language`), `--lang de|en` in der CLI und optional `HKLM\SOFTWARE\MultiAdAuth\Lockscreen\Language` (`de` / `en`) für den Lockscreen.
 
 ### Schnellstart (Build & Einrichtung)

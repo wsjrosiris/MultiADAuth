@@ -58,11 +58,12 @@ dotnet build MultiAdAuth.slnx
 
 ### 3. Adding & Using an Untrusted AD (GUI or CLI)
 
-#### Via Tray Agent (`MultiAdAuth.Agent.exe`)
+#### Via WPF Tray Agent (`MultiAdAuth.Agent.exe`)
 1. Launch `MultiAdAuth.Agent.exe` (system tray shield icon).
-2. Double-click the tray icon to open the status window (`Language` can be switched live between **English** and **Deutsch** in the top-right corner or tray menu).
-3. Click **Add AD...**, enter the UPN (e.g. `max@corp-b.local`), click **Auto-Discovery** (resolves Kerberos Realm and KDCs via DNS SRV), enter the password, and click **Save & Synchronize**.
-4. For **Workgroup / VPN clients** whose default DNS cannot resolve the private AD domain, enter the AD DNS server IP under **Split-DNS Servers** and keep **NRPT Split-DNS** checked.
+2. Double-click the tray icon to open the Fluent UI dashboard (toggle **Light/Dark** mode or switch **DE | EN** live in the top-right header bar).
+3. Click **+ Add Active Directory**, enter the UPN (e.g. `max.mustermann@corp-b.local`), click **Auto-Discovery** (resolves Kerberos Realm and KDCs via DNS SRV), enter the password, and click **Save & Synchronize**.
+4. For **Workgroup / VPN clients** whose default DNS cannot resolve the private AD domain, enter the AD DNS server IP under **Split-DNS Servers** and enable the **NRPT Split-DNS (Workgroup / VPN)** toggle.
+5. Existing profiles can be **paused/resumed** via the toggle switch, **edited**, or **tested** live in the **Automatic Resource & UPN Routing** bar; view live Kerberos tickets and system/Lockscreen health in the left navigation tabs.
 
 ![Multi-AD Agent Status (English)](images/agent-status-en.png)
 
@@ -102,6 +103,7 @@ multiad.exe tickets
 | DNS / KDC unreachable on Workgroup PC | `multiad.exe discover <domain>` | Add `--dns <AD-DNS-IP>` (enables NRPT) and/or `--kdc <dc-fqdn>` |
 | Browser still prompts for login | `multiad.exe status` | Check `Browser-Allow` (`AuthServerAllowlist`) and restart Edge/Chrome |
 | Lockscreen tile not visible | `multiad.exe lockscreen status` | Run `multiad.exe lockscreen install` as Administrator |
+| Lockscreen domain rejected (`not allowed`) | `multiad.exe lockscreen status` | Add the domain via `multiad.exe lockscreen domains ...` as Administrator (or set `AllowArbitraryDomains=1` under `HKLM\SOFTWARE\MultiAdAuth\Lockscreen` if manual unlisted domains are desired) |
 
 ---
 
@@ -159,14 +161,15 @@ dotnet build MultiAdAuth.slnx
 
 ### 3. Fremdes AD verknüpfen & SSO nutzen (GUI oder CLI)
 
-#### Über den Tray-Agent (`MultiAdAuth.Agent.exe`)
+#### Über den WPF Tray-Agent (`MultiAdAuth.Agent.exe`)
 1. `MultiAdAuth.Agent.exe` starten (Schild-Symbol im Infobereich).
-2. Per Doppelklick das Statusfenster öffnen (Sprache oben rechts oder im Tray-Menü jederzeit zwischen **Deutsch** und **English** umschaltbar).
+2. Per Doppelklick das Fluent-Dashboard öffnen (rechts oben in der Kopfzeile lassen sich **Hell/Dunkel-Theme** sowie die Sprache **DE | EN** live umschalten).
 
 ![Multi-AD Agent Status (Deutsch)](images/agent-status-de.png)
 
-3. Auf **AD hinzufügen...** klicken, UPN eingeben (z. B. `max@corp-b.local`), auf **Auto-Discovery** klicken (ermittelt Realm & KDCs per DNS SRV), Passwort eingeben und mit **Speichern & Synchronisieren** übernehmen.
-4. Auf **Workgroup- / VPN-Clients**, deren Standard-DNS die interne AD-Domäne nicht kennt, unter **Split-DNS Server** die IP des AD-DNS angeben und **NRPT Split-DNS-Regel aktivieren** angehakt lassen.
+3. Auf **+ AD verknüpfen** klicken, UPN eingeben (z. B. `max.mustermann@corp-b.local`), auf **Auto-Discovery** klicken (ermittelt Realm & KDCs per DNS SRV), Passwort eingeben und mit **Speichern & Synchronisieren** übernehmen.
+4. Auf **Workgroup- / VPN-Clients**, deren Standard-DNS die interne AD-Domäne nicht kennt, unter **Split-DNS Server** die IP des AD-DNS angeben und den Schalter **NRPT Split-DNS (Workgroup / VPN)** aktivieren.
+5. Bestehende Profile können direkt auf der Karte **pausiert/aktiviert**, **bearbeitet** oder über **Testen** geprüft werden; über das linke Menü stehen zusätzlich der **Kerberos-Ticket-Cache** und **Diagnose & SSO** zur Verfügung.
 
 ![AD hinzufügen Dialog (Deutsch)](images/agent-add-de.png)
 
@@ -206,3 +209,4 @@ multiad.exe tickets
 | DNS / KDC auf Workgroup-PC nicht erreichbar | `multiad.exe discover <domain>` | `--dns <AD-DNS-IP>` (aktiviert NRPT) und/oder `--kdc <dc-fqdn>` angeben |
 | Browser fragt trotzdem nach Login | `multiad.exe status` | `Browser-Allow` (`AuthServerAllowlist`) prüfen und Edge/Chrome neu starten |
 | Kachel im Lockscreen fehlt | `multiad.exe lockscreen status` | `multiad.exe lockscreen install` als Administrator ausführen |
+| Lockscreen-Domäne abgelehnt | `multiad.exe lockscreen status` | Domäne per `multiad.exe lockscreen domains ...` freigeben (oder `AllowArbitraryDomains=1` unter `HKLM\SOFTWARE\MultiAdAuth\Lockscreen` setzen, falls beliebige Domänen erlaubt sein sollen) |
