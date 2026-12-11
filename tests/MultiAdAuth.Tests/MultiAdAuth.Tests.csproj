@@ -4,6 +4,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
@@ -15,12 +16,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Include="System.IO" />
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MultiAdAuth.Core\MultiAdAuth.Core.csproj" />
     <ProjectReference Include="..\..\src\MultiAdAuth.Service\MultiAdAuth.Service.csproj" />
+    <ProjectReference Include="..\..\src\MultiAdAuth.Agent\MultiAdAuth.Agent.csproj" />
   </ItemGroup>
 
 </Project>

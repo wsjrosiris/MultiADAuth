@@ -45,6 +45,50 @@ public sealed class DpapiVaultTests : IDisposable
     }
 
     [Fact]
+    public void SaveProfile_PreservesPasswordWhenNullAndSupportsConcurrentWrites()
+    {
+        var vault = new DpapiVault(_vaultPath);
+        var profile = new AdProfile
+        {
+            DisplayName = "Partner B",
+            Upn = "max@corp-b.local",
+            Realm = "CORP-B.LOCAL",
+            DnsDomain = "corp-b.local"
+        };
+
+        vault.SaveProfile(profile, "InitialP@ss!");
+
+        profile.DisplayName = "Partner B Updated";
+        vault.SaveProfile(profile, plainTextPassword: null);
+
+        Assert.Equal("InitialP@ss!", vault.GetDecryptedPassword(profile.Id));
+        Assert.Equal("Partner B Updated", vault.FindProfileByUpnOrRealm("CORP-B.LOCAL")?.DisplayName);
+
+        Parallel.For(0, 8, i =>
+        {
+            var p = new AdProfile
+            {
+                DisplayName = $"Concurrent {i}",
+                Upn = $"user{i}@corp-{i}.local",
+                Realm = $"CORP-{i}.LOCAL",
+                DnsDomain = $"corp-{i}.local"
+            };
+            vault.SaveProfile(p, $"Pass{i}!");
+        });
+
+        Assert.Equal(9, vault.GetAllProfiles().Count);
+    }
+
+    [Fact]
+    public void ProfileSyncResult_OverallSuccessRequiresBothKerberosAndCredMan()
+    {
+        var okBoth = new ProfileSyncResult { LsaKerberosOk = true, CredManOk = true };
+        var failKerb = new ProfileSyncResult { LsaKerberosOk = false, CredManOk = true };
+        Assert.True(okBoth.OverallSuccess);
+        Assert.False(failKerb.OverallSuccess);
+    }
+
+    [Fact]
     public void CredManTargets_IncludesSmbRdpAndDomainPatterns()
     {
         var profile = new AdProfile

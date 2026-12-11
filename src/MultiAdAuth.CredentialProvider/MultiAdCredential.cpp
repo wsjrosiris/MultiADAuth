@@ -35,17 +35,20 @@ namespace
     }
 }
 
-CMultiAdCredential::CMultiAdCredential() = default;
+CMultiAdCredential::CMultiAdCredential()
+{
+    DllAddRef();
+}
 
 CMultiAdCredential::~CMultiAdCredential()
 {
-    if (!_password.empty())
-        SecureZeroMemory(_password.data(), _password.size() * sizeof(wchar_t));
+    ZeroAndClear(_password);
     if (_pCredProvCredentialEvents)
     {
         _pCredProvCredentialEvents->Release();
         _pCredProvCredentialEvents = nullptr;
     }
+    DllRelease();
 }
 
 HRESULT CMultiAdCredential::Initialize(
@@ -233,6 +236,10 @@ HRESULT CMultiAdCredential::GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp)
         SelectObject(hdcMem, hOld);
         *phbmp = hbm;
     }
+    else if (hbm)
+    {
+        DeleteObject(hbm);
+    }
     if (hdcMem) DeleteDC(hdcMem);
     if (hdcScreen) ReleaseDC(nullptr, hdcScreen);
     return (*phbmp) ? S_OK : E_FAIL;
@@ -282,9 +289,9 @@ HRESULT CMultiAdCredential::SetStringValue(DWORD dwFieldID, LPCWSTR pwz)
         _username = std::move(val);
         return S_OK;
     case FID_PASSWORD:
-        if (!_password.empty())
-            SecureZeroMemory(_password.data(), _password.size() * sizeof(wchar_t));
-        _password = std::move(val);
+        ZeroAndClear(_password);
+        _password = val;
+        ZeroAndClear(val);
         return S_OK;
     default:
         return E_INVALIDARG;
@@ -403,16 +410,20 @@ HRESULT CMultiAdCredential::GetSerialization(
 
     if (cbPacked == 0)
     {
-        if (!authResp.localPassword.empty())
-            SecureZeroMemory(authResp.localPassword.data(), authResp.localPassword.size() * sizeof(wchar_t));
-        return HRESULT_FROM_WIN32(GetLastError());
+        ZeroAndClear(authResp.localPassword);
+        if (ppwszOptionalStatusText)
+            DupCoTaskString(_isGerman
+                ? L"Anmeldedaten konnten nicht verpackt werden."
+                : L"Failed to pack credentials for Windows logon.", ppwszOptionalStatusText);
+        if (pcpsiOptionalStatusIcon)
+            *pcpsiOptionalStatusIcon = CPSI_ERROR;
+        return S_OK;
     }
 
     BYTE* pPacked = static_cast<BYTE*>(CoTaskMemAlloc(cbPacked));
     if (!pPacked)
     {
-        if (!authResp.localPassword.empty())
-            SecureZeroMemory(authResp.localPassword.data(), authResp.localPassword.size() * sizeof(wchar_t));
+        ZeroAndClear(authResp.localPassword);
         return E_OUTOFMEMORY;
     }
 
@@ -423,14 +434,18 @@ HRESULT CMultiAdCredential::GetSerialization(
         pPacked,
         &cbPacked);
 
-    if (!authResp.localPassword.empty())
-        SecureZeroMemory(authResp.localPassword.data(), authResp.localPassword.size() * sizeof(wchar_t));
+    ZeroAndClear(authResp.localPassword);
 
     if (!packedOk)
     {
-        DWORD err = GetLastError();
         CoTaskMemFree(pPacked);
-        return HRESULT_FROM_WIN32(err);
+        if (ppwszOptionalStatusText)
+            DupCoTaskString(_isGerman
+                ? L"Anmeldedaten konnten nicht verpackt werden."
+                : L"Failed to pack credentials for Windows logon.", ppwszOptionalStatusText);
+        if (pcpsiOptionalStatusIcon)
+            *pcpsiOptionalStatusIcon = CPSI_ERROR;
+        return S_OK;
     }
 
     pcpcs->ulAuthenticationPackage = authPkg;
@@ -440,11 +455,7 @@ HRESULT CMultiAdCredential::GetSerialization(
     *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
 
     // Clear plaintext AD password from field memory once serialized
-    if (!_password.empty())
-    {
-        SecureZeroMemory(_password.data(), _password.size() * sizeof(wchar_t));
-        _password.clear();
-    }
+    ZeroAndClear(_password);
 
     return S_OK;
 }

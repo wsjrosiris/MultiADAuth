@@ -78,6 +78,9 @@ public sealed class LsaKerberosManager
         return WithKerberosPackage((lsaHandle, authPackage) =>
         {
             var realmBytes = Encoding.Unicode.GetBytes(realmName.Trim().ToUpperInvariant());
+            if (realmBytes.Length > ushort.MaxValue - 2)
+                return new LsaOperationResult(false, 0xC000000D, "Realm name exceeds maximum LSA string length.");
+
             var headerSize = Marshal.SizeOf<LsaKerberosInterop.KERB_PURGE_TKT_CACHE_REQUEST>();
             var totalSize = headerSize + realmBytes.Length + 2;
             var buffer = Marshal.AllocHGlobal(totalSize);
@@ -133,10 +136,14 @@ public sealed class LsaKerberosManager
     }
 
     public IReadOnlyList<KerberosTicketInfo> QueryTicketCache()
-    {
-        var tickets = new List<KerberosTicketInfo>();
+        => TryQueryTicketCache(out var tickets, out _) ? tickets : [];
 
-        WithKerberosPackage((lsaHandle, authPackage) =>
+    public bool TryQueryTicketCache(out IReadOnlyList<KerberosTicketInfo> tickets, out string? errorMessage)
+    {
+        var list = new List<KerberosTicketInfo>();
+        string? err = null;
+
+        var res = WithKerberosPackage((lsaHandle, authPackage) =>
         {
             var request = new LsaKerberosInterop.KERB_QUERY_TKT_CACHE_REQUEST
             {
@@ -166,21 +173,25 @@ public sealed class LsaKerberosManager
                 {
                     if (returnBuffer != IntPtr.Zero)
                         LsaKerberosInterop.LsaFreeReturnBuffer(returnBuffer);
-                    return new LsaOperationResult(false, status != 0 ? status : protocolStatus, "QueryTicketCache failed.");
+                    return FailFromNtStatus(status != 0 ? status : protocolStatus, "QueryTicketCache");
                 }
 
                 try
                 {
-                    var count = Marshal.ReadInt32(returnBuffer, 4);
+                    var count = (uint)Marshal.ReadInt32(returnBuffer, 4);
                     var entrySize = Marshal.SizeOf<LsaKerberosInterop.KERB_TICKET_CACHE_INFO_EX3>();
-                    var baseOffset = 8; // MessageType (4) + CountOfTickets (4)
+                    const int baseOffset = 8; // MessageType (4) + CountOfTickets (4)
+                    var requiredBytes = baseOffset + ((long)count * entrySize);
 
-                    for (int i = 0; i < count; i++)
+                    if (requiredBytes > returnLength)
+                        return new LsaOperationResult(false, 0xC0000023, $"Truncated LSA ticket cache buffer ({returnLength} < {requiredBytes}).");
+
+                    for (uint i = 0; i < count; i++)
                     {
-                        var itemPtr = IntPtr.Add(returnBuffer, baseOffset + (i * entrySize));
+                        var itemPtr = IntPtr.Add(returnBuffer, baseOffset + (int)(i * (uint)entrySize));
                         var entry = Marshal.PtrToStructure<LsaKerberosInterop.KERB_TICKET_CACHE_INFO_EX3>(itemPtr);
 
-                        tickets.Add(new KerberosTicketInfo
+                        list.Add(new KerberosTicketInfo
                         {
                             ClientName = LsaKerberosInterop.ReadUnicodeString(entry.ClientName),
                             ClientRealm = LsaKerberosInterop.ReadUnicodeString(entry.ClientRealm),
@@ -208,7 +219,12 @@ public sealed class LsaKerberosManager
             }
         });
 
-        return tickets;
+        if (!res.Success)
+            err = res.Message;
+
+        tickets = list;
+        errorMessage = err;
+        return res.Success;
     }
 
     private static LsaOperationResult CallAddExtraCredentials(
@@ -222,6 +238,14 @@ public sealed class LsaKerberosManager
         var userBytes = Encoding.Unicode.GetBytes(userName);
         var domainBytes = Encoding.Unicode.GetBytes(domainName);
         var passBytes = password is not null ? Encoding.Unicode.GetBytes(password) : [];
+
+        if (userBytes.Length > ushort.MaxValue - 2 ||
+            domainBytes.Length > ushort.MaxValue - 2 ||
+            passBytes.Length > ushort.MaxValue - 2)
+        {
+            Array.Clear(passBytes);
+            return new LsaOperationResult(false, 0xC000000D, "Credential field exceeds maximum LSA_UNICODE_STRING length.");
+        }
 
         var headerSize = Marshal.SizeOf<LsaKerberosInterop.KERB_ADD_CREDENTIALS_REQUEST>();
         var totalSize = headerSize + userBytes.Length + 2 + domainBytes.Length + 2 + (passBytes.Length > 0 ? passBytes.Length + 2 : 0);
@@ -304,14 +328,16 @@ public sealed class LsaKerberosManager
 
     private static LsaOperationResult WithKerberosPackage(Func<IntPtr, uint, LsaOperationResult> action)
     {
-        var status = LsaKerberosInterop.LsaConnectUntrusted(out var lsaHandle);
-        if (status != LsaKerberosInterop.StatusSuccess)
-            return FailFromNtStatus(status, "LsaConnectUntrusted");
-
-        var pkgBytes = Encoding.ASCII.GetBytes(LsaKerberosInterop.KerberosPackageName);
-        var pkgBuffer = Marshal.AllocHGlobal(pkgBytes.Length + 1);
+        IntPtr lsaHandle = IntPtr.Zero;
+        IntPtr pkgBuffer = IntPtr.Zero;
         try
         {
+            var status = LsaKerberosInterop.LsaConnectUntrusted(out lsaHandle);
+            if (status != LsaKerberosInterop.StatusSuccess)
+                return FailFromNtStatus(status, "LsaConnectUntrusted");
+
+            var pkgBytes = Encoding.ASCII.GetBytes(LsaKerberosInterop.KerberosPackageName);
+            pkgBuffer = Marshal.AllocHGlobal(pkgBytes.Length + 1);
             ZeroNativeMemory(pkgBuffer, pkgBytes.Length + 1);
             Marshal.Copy(pkgBytes, 0, pkgBuffer, pkgBytes.Length);
 
@@ -330,8 +356,10 @@ public sealed class LsaKerberosManager
         }
         finally
         {
-            Marshal.FreeHGlobal(pkgBuffer);
-            LsaKerberosInterop.LsaDeregisterLogonProcess(lsaHandle);
+            if (pkgBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(pkgBuffer);
+            if (lsaHandle != IntPtr.Zero)
+                LsaKerberosInterop.LsaDeregisterLogonProcess(lsaHandle);
         }
     }
 

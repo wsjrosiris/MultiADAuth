@@ -37,6 +37,13 @@ public static class RoutingMatcher
             return uri.Host.TrimEnd('.').ToLowerInvariant();
         }
 
+        // Down-level logon name: DOMAIN\user
+        var firstBackslash = trimmed.IndexOf('\\');
+        if (firstBackslash > 0 && firstBackslash < trimmed.Length - 1 && !trimmed.Contains('/'))
+        {
+            return StripPort(trimmed[..firstBackslash]).TrimEnd('.').ToLowerInvariant();
+        }
+
         // UPN: user@domain.local
         var atIdx = trimmed.IndexOf('@');
         if (atIdx > 0 && atIdx < trimmed.Length - 1 && !trimmed.Contains('/'))
@@ -44,13 +51,16 @@ public static class RoutingMatcher
             return trimmed[(atIdx + 1)..].TrimEnd('.').ToLowerInvariant();
         }
 
-        // SPN: service/host.domain.local[:port][/serviceName]
+        // SPN: service/host.domain.local[:port][/serviceName][@REALM]
         var slashIndex = trimmed.IndexOf('/');
         if (slashIndex > 0 && slashIndex < trimmed.Length - 1)
         {
             var afterService = trimmed[(slashIndex + 1)..];
             var nextSlash = afterService.IndexOf('/');
             var hostPort = nextSlash >= 0 ? afterService[..nextSlash] : afterService;
+            var realmIdx = hostPort.IndexOf('@');
+            if (realmIdx >= 0)
+                hostPort = hostPort[..realmIdx];
             return StripPort(hostPort).TrimEnd('.').ToLowerInvariant();
         }
 
@@ -164,10 +174,13 @@ public static class RoutingMatcher
                 continue;
 
             var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
+            if (string.IsNullOrEmpty(p) || p == "*")
+                continue;
+
             if (p.StartsWith("*.", StringComparison.Ordinal))
             {
                 var suffix = p[2..];
-                if (!string.IsNullOrEmpty(suffix))
+                if (!string.IsNullOrEmpty(suffix) && !suffix.Contains('*'))
                 {
                     results.Add("." + suffix);
                     results.Add(suffix);
@@ -175,10 +188,14 @@ public static class RoutingMatcher
             }
             else if (p.StartsWith(".", StringComparison.Ordinal))
             {
-                results.Add(p);
-                results.Add(p[1..]);
+                var suffix = p[1..];
+                if (!string.IsNullOrEmpty(suffix) && !suffix.Contains('*'))
+                {
+                    results.Add(p);
+                    results.Add(suffix);
+                }
             }
-            else
+            else if (!p.Contains('*'))
             {
                 results.Add(p);
             }
@@ -207,7 +224,14 @@ public static class RoutingMatcher
                 return hostPort[1..closeIdx];
         }
 
-        var colonIdx = hostPort.IndexOf(':');
-        return colonIdx > 0 ? hostPort[..colonIdx] : hostPort;
+        var firstColon = hostPort.IndexOf(':');
+        if (firstColon <= 0)
+            return hostPort;
+
+        // Preserve unbracketed IPv6 addresses (more than one colon)
+        if (hostPort.IndexOf(':', firstColon + 1) >= 0)
+            return hostPort;
+
+        return hostPort[..firstColon];
     }
 }

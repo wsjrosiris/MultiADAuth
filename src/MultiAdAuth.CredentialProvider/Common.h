@@ -15,6 +15,29 @@
 #include <string>
 #include <vector>
 
+void DllAddRef();
+void DllRelease();
+
+inline void ZeroAndClear(std::string& s)
+{
+    if (!s.empty())
+    {
+        s.resize(s.capacity(), '\0');
+        SecureZeroMemory(s.data(), s.size());
+    }
+    s.clear();
+}
+
+inline void ZeroAndClear(std::wstring& s)
+{
+    if (!s.empty())
+    {
+        s.resize(s.capacity(), L'\0');
+        SecureZeroMemory(s.data(), s.size() * sizeof(wchar_t));
+    }
+    s.clear();
+}
+
 enum MULTIAD_FIELD_ID
 {
     FID_TILEIMAGE = 0,

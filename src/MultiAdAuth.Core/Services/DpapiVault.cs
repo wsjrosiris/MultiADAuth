@@ -1,4 +1,6 @@
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using MultiAdAuth.Core.Models;
@@ -30,13 +32,14 @@ public sealed class DpapiVault
     };
 
     private readonly string _vaultFilePath;
+    private readonly string _crossProcessMutexName;
     private readonly Lock _syncLock = new();
 
     public DpapiVault(string? customVaultFilePath = null)
     {
         if (!string.IsNullOrWhiteSpace(customVaultFilePath))
         {
-            _vaultFilePath = customVaultFilePath;
+            _vaultFilePath = Path.GetFullPath(customVaultFilePath);
         }
         else
         {
@@ -45,27 +48,18 @@ public sealed class DpapiVault
                 "MultiAdAuth");
             _vaultFilePath = Path.Combine(baseDir, "vault.json");
         }
+
+        var pathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_vaultFilePath.ToUpperInvariant())));
+        _crossProcessMutexName = $@"Local\MultiAdAuth.Vault.{pathHash[..24]}";
     }
 
     public string VaultFilePath => _vaultFilePath;
 
     public IReadOnlyList<AdProfile> GetAllProfiles()
-    {
-        lock (_syncLock)
-        {
-            var doc = LoadDocument();
-            return doc.Entries.Select(e => e.Profile).ToList();
-        }
-    }
+        => WithVaultLock(() => LoadDocument().Entries.Select(e => e.Profile).ToList());
 
     public AdProfile? GetProfile(Guid id)
-    {
-        lock (_syncLock)
-        {
-            var doc = LoadDocument();
-            return doc.Entries.FirstOrDefault(e => e.Profile.Id == id)?.Profile;
-        }
-    }
+        => WithVaultLock(() => LoadDocument().Entries.FirstOrDefault(e => e.Profile.Id == id)?.Profile);
 
     public AdProfile? FindProfileByUpnOrRealm(string upnOrRealm)
     {
@@ -73,21 +67,21 @@ public sealed class DpapiVault
             return null;
 
         var key = upnOrRealm.Trim();
-        lock (_syncLock)
+        return WithVaultLock(() =>
         {
             var doc = LoadDocument();
             return doc.Entries.Select(e => e.Profile).FirstOrDefault(p =>
                 p.Upn.Equals(key, StringComparison.OrdinalIgnoreCase) ||
                 p.Realm.Equals(key, StringComparison.OrdinalIgnoreCase) ||
                 p.DnsDomain.Equals(key, StringComparison.OrdinalIgnoreCase));
-        }
+        });
     }
 
     public void SaveProfile(AdProfile profile, string? plainTextPassword)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        lock (_syncLock)
+        WithVaultLock(() =>
         {
             var doc = LoadDocument();
             var existing = doc.Entries.FirstOrDefault(e =>
@@ -118,12 +112,12 @@ public sealed class DpapiVault
             }
 
             SaveDocument(doc);
-        }
+            return true;
+        });
     }
 
     public bool RemoveProfile(Guid id)
-    {
-        lock (_syncLock)
+        => WithVaultLock(() =>
         {
             var doc = LoadDocument();
             var removed = doc.Entries.RemoveAll(e => e.Profile.Id == id);
@@ -133,12 +127,10 @@ public sealed class DpapiVault
                 return true;
             }
             return false;
-        }
-    }
+        });
 
     public string? GetDecryptedPassword(Guid profileId)
-    {
-        lock (_syncLock)
+        => WithVaultLock(() =>
         {
             var doc = LoadDocument();
             var entry = doc.Entries.FirstOrDefault(e => e.Profile.Id == profileId);
@@ -146,8 +138,7 @@ public sealed class DpapiVault
                 return null;
 
             return UnprotectSecret(entry.EncryptedPasswordBase64);
-        }
-    }
+        });
 
     public static string ProtectSecret(string plainText)
     {
@@ -177,6 +168,36 @@ public sealed class DpapiVault
         }
     }
 
+    private T WithVaultLock<T>(Func<T> action)
+    {
+        lock (_syncLock)
+        {
+            using var mutex = new Mutex(false, _crossProcessMutexName);
+            var acquired = false;
+            try
+            {
+                try
+                {
+                    acquired = mutex.WaitOne(TimeSpan.FromSeconds(10));
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquired = true;
+                }
+
+                if (!acquired)
+                    throw new TimeoutException($"Timed out waiting for vault lock '{_vaultFilePath}'.");
+
+                return action();
+            }
+            finally
+            {
+                if (acquired)
+                    mutex.ReleaseMutex();
+            }
+        }
+    }
+
     private VaultDocument LoadDocument()
     {
         if (!File.Exists(_vaultFilePath))
@@ -195,9 +216,47 @@ public sealed class DpapiVault
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var tempFile = _vaultFilePath + ".tmp";
-        var json = JsonSerializer.Serialize(doc, JsonOptions);
-        File.WriteAllText(tempFile, json, Encoding.UTF8);
-        File.Move(tempFile, _vaultFilePath, overwrite: true);
+        var tempFile = $"{_vaultFilePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var json = JsonSerializer.Serialize(doc, JsonOptions);
+            File.WriteAllText(tempFile, json, Encoding.UTF8);
+            TryRestrictToCurrentUser(tempFile);
+            File.Move(tempFile, _vaultFilePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                try { File.Delete(tempFile); } catch { /* ignore */ }
+            }
+        }
+    }
+
+    private static void TryRestrictToCurrentUser(string filePath)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is null)
+                return;
+
+            var fi = new FileInfo(filePath);
+            var sec = new FileSecurity();
+            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            sec.AddAccessRule(new FileSystemAccessRule(
+                identity.User,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+            fi.SetAccessControl(sec);
+        }
+        catch
+        {
+            // Non-critical on restricted filesystems
+        }
     }
 }

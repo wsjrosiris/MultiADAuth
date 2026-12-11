@@ -47,7 +47,7 @@ public sealed class ProfileSyncResult
     public bool CredManOk { get; set; }
     public int CredManEntriesWritten { get; set; }
     public string? CredManMessage { get; set; }
-    public bool OverallSuccess => LsaKerberosOk || CredManOk;
+    public bool OverallSuccess => LsaKerberosOk && CredManOk;
 }
 
 public sealed class SyncReport

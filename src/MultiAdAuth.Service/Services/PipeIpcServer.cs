@@ -9,6 +9,7 @@ namespace MultiAdAuth.Service.Services;
 
 public sealed class PipeIpcServer
 {
+    private const int MaxRequestChars = 1024 * 1024; // 1 MB bounded IPC payload
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
@@ -16,6 +17,7 @@ public sealed class PipeIpcServer
 
     private readonly SystemPolicyOrchestrator _orchestrator;
     private readonly ILogger<PipeIpcServer> _logger;
+    private readonly SemaphoreSlim _concurrencyGate = new(32, 32);
 
     public PipeIpcServer(SystemPolicyOrchestrator orchestrator, ILogger<PipeIpcServer> logger)
     {
@@ -44,11 +46,21 @@ public sealed class PipeIpcServer
                     security);
 
                 await server.WaitForConnectionAsync(stoppingToken).ConfigureAwait(false);
+                await _concurrencyGate.WaitAsync(stoppingToken).ConfigureAwait(false);
 
-                // Handle client connection concurrently so multiple users/CLI calls never block
                 var connectedPipe = server;
                 server = null;
-                _ = Task.Run(() => HandleClientAsync(connectedPipe, stoppingToken), stoppingToken);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleClientAsync(connectedPipe, stoppingToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _concurrencyGate.Release();
+                    }
+                });
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -70,16 +82,20 @@ public sealed class PipeIpcServer
     {
         await using (pipe)
         {
+            using var clientCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            clientCts.CancelAfter(TimeSpan.FromSeconds(35));
+
             try
             {
                 using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
                 using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
 
-                var line = await reader.ReadLineAsync(stoppingToken).ConfigureAwait(false);
+                var line = await ReadBoundedLineAsync(reader, MaxRequestChars, clientCts.Token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(line))
                     return;
 
                 string callerIdentity = string.Empty;
+                string? callerSid = null;
                 bool callerIsPrivileged = false;
                 try
                 {
@@ -87,32 +103,63 @@ public sealed class PipeIpcServer
                     {
                         using var id = WindowsIdentity.GetCurrent();
                         callerIdentity = id.Name;
+                        callerSid = id.User?.Value;
                         var principal = new WindowsPrincipal(id);
                         callerIsPrivileged = id.IsSystem || principal.IsInRole(WindowsBuiltInRole.Administrator);
                     });
                 }
-                catch
+                catch (Exception ex)
                 {
-                    callerIdentity = pipe.GetImpersonationUserName();
+                    _logger.LogWarning(ex, "Failed to impersonate IPC caller.");
+                    callerIdentity = string.Empty;
+                    callerSid = null;
+                    callerIsPrivileged = false;
                 }
 
                 var request = JsonSerializer.Deserialize<ServiceRequest>(line, JsonOptions);
                 var response = request is null
                     ? new ServiceResponse { Success = false, Message = "Invalid JSON request." }
-                    : await _orchestrator.HandleRequestAsync(request, callerIdentity, callerIsPrivileged, stoppingToken).ConfigureAwait(false);
+                    : await _orchestrator.HandleRequestAsync(request, callerIdentity, callerIsPrivileged, clientCts.Token, callerSid).ConfigureAwait(false);
 
                 _logger.LogInformation("Handled IPC command {Command}: Success={Success} ({Message})",
                     request?.Command, response.Success, response.Message);
 
                 var json = JsonSerializer.Serialize(response, JsonOptions);
-                await writer.WriteLineAsync(json.AsMemory(), stoppingToken).ConfigureAwait(false);
+                await writer.WriteLineAsync(json.AsMemory(), clientCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
             }
+            catch (InvalidDataException ex)
+            {
+                _logger.LogWarning(ex, "Rejected oversized IPC request.");
+            }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Error processing IPC client request.");
+            }
+        }
+    }
+
+    private static async Task<string?> ReadBoundedLineAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        var buf = new char[4096];
+
+        while (true)
+        {
+            var read = await reader.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
+            if (read == 0)
+                return sb.Length > 0 ? sb.ToString() : null;
+
+            for (int i = 0; i < read; i++)
+            {
+                if (buf[i] == '\n')
+                    return sb.ToString().TrimEnd('\r');
+
+                sb.Append(buf[i]);
+                if (sb.Length > maxChars)
+                    throw new InvalidDataException($"IPC payload exceeded {maxChars} characters.");
             }
         }
     }

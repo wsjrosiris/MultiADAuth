@@ -97,24 +97,35 @@ namespace
 STDAPI DllRegisterServer()
 {
     wchar_t modulePath[MAX_PATH] = {};
-    if (GetModuleFileNameW(g_hInst, modulePath, MAX_PATH) == 0)
+    DWORD modLen = GetModuleFileNameW(g_hInst, modulePath, MAX_PATH);
+    if (modLen == 0)
         return HRESULT_FROM_WIN32(GetLastError());
+    if (modLen >= MAX_PATH)
+        return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
 
     std::wstring clsidKey = std::wstring(L"CLSID\\") + ProviderGuidStr;
     HKEY hClsid = nullptr;
     LSTATUS st = RegCreateKeyExW(HKEY_CLASSES_ROOT, clsidKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hClsid, nullptr);
     if (st != ERROR_SUCCESS) return HRESULT_FROM_WIN32(st);
 
-    RegSetValueExW(hClsid, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(ProviderName), sizeof(ProviderName));
+    st = RegSetValueExW(hClsid, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(ProviderName), sizeof(ProviderName));
+    if (st != ERROR_SUCCESS)
+    {
+        RegCloseKey(hClsid);
+        return HRESULT_FROM_WIN32(st);
+    }
 
     HKEY hInproc = nullptr;
     st = RegCreateKeyExW(hClsid, L"InprocServer32", 0, nullptr, 0, KEY_WRITE, nullptr, &hInproc, nullptr);
     if (st == ERROR_SUCCESS)
     {
         DWORD pathBytes = static_cast<DWORD>((wcslen(modulePath) + 1) * sizeof(wchar_t));
-        RegSetValueExW(hInproc, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(modulePath), pathBytes);
-        constexpr wchar_t threadingModel[] = L"Apartment";
-        RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(threadingModel), sizeof(threadingModel));
+        st = RegSetValueExW(hInproc, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(modulePath), pathBytes);
+        if (st == ERROR_SUCCESS)
+        {
+            constexpr wchar_t threadingModel[] = L"Apartment";
+            st = RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(threadingModel), sizeof(threadingModel));
+        }
         RegCloseKey(hInproc);
     }
     RegCloseKey(hClsid);
@@ -125,8 +136,9 @@ STDAPI DllRegisterServer()
     st = RegCreateKeyExW(HKEY_LOCAL_MACHINE, credProvKey.c_str(), 0, nullptr, 0, KEY_WRITE | KEY_WOW64_64KEY, nullptr, &hCredProv, nullptr);
     if (st != ERROR_SUCCESS) return HRESULT_FROM_WIN32(st);
 
-    RegSetValueExW(hCredProv, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(ProviderName), sizeof(ProviderName));
+    st = RegSetValueExW(hCredProv, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(ProviderName), sizeof(ProviderName));
     RegCloseKey(hCredProv);
+    if (st != ERROR_SUCCESS) return HRESULT_FROM_WIN32(st);
 
     return S_OK;
 }

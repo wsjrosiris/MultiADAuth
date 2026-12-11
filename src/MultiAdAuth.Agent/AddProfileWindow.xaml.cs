@@ -1,5 +1,10 @@
+using System.Net;
+using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using MultiAdAuth.Core.Models;
 using MultiAdAuth.Core.Services;
 
@@ -9,21 +14,51 @@ public partial class AddProfileWindow : Window
 {
     private readonly AdDiscoveryService _discovery = new();
     private readonly MachineJoinInfo _joinInfo = MachineJoinInfo.Detect();
+    private readonly AdProfile? _existingProfile;
+    private readonly CancellationTokenSource _lifetimeCts = new();
     private bool _passwordVisible;
 
     public AdProfile? CreatedProfile { get; private set; }
     public string? EnteredPassword { get; private set; }
 
-    public AddProfileWindow(bool? workgroupOverride = null)
+    public AddProfileWindow(AdProfile? existingProfile = null, bool? workgroupOverride = null)
     {
+        _existingProfile = existingProfile;
         InitializeComponent();
         _imgLogo.Source = AppIconHelper.GetAppImageSource();
 
+        // Clamp height cleanly to fit high-DPI laptops
+        var workHeight = SystemParameters.WorkArea.Height;
+        if (workHeight > 0 && Height > workHeight * 0.92)
+            Height = Math.Max(MinHeight, workHeight * 0.92);
+
         var isWorkgroup = workgroupOverride ?? _joinInfo.IsWorkgroup;
-        if (isWorkgroup)
+        if (existingProfile is null && isWorkgroup)
             _chkNrpt.IsChecked = true;
 
         ApplyTexts(isWorkgroup);
+
+        if (existingProfile is not null)
+            PopulateFromExisting(existingProfile);
+    }
+
+    private void PopulateFromExisting(AdProfile profile)
+    {
+        _txtUpn.Text = profile.Upn;
+        _txtDisplayName.Text = profile.DisplayName;
+        _txtRealm.Text = profile.Realm;
+        _txtDnsDomain.Text = profile.DnsDomain;
+        _txtPatterns.Text = string.Join(", ", profile.HostPatterns);
+        _txtKdcs.Text = string.Join(", ", profile.KdcAddresses);
+        _txtKdcProxy.Text = profile.KdcProxyUrl ?? string.Empty;
+        _txtDnsServers.Text = string.Join(", ", profile.DnsServers);
+
+        _chkKerberos.IsChecked = profile.EnableKerberosInjection;
+        _chkCredMan.IsChecked = profile.EnableCredentialManagerSync;
+        _chkBrowser.IsChecked = profile.EnableBrowserAllowlist || profile.EnableZoneMap;
+        _chkWinRm.IsChecked = profile.EnableWinRmTrustedHosts;
+        _chkNrpt.IsChecked = profile.EnableNrpt;
+        _chkCredSsp.IsChecked = profile.EnableCredSspDelegation;
     }
 
     public void PrepopulateSampleDiscovery(
@@ -44,13 +79,18 @@ public partial class AddProfileWindow : Window
         _txtKdcs.Text = kdcs;
         _txtDnsServers.Text = dnsServers;
         _pwdPassword.Password = "DemoPasswordPlaceholder!";
+        _txtPasswordPlain.Text = string.Empty;
         _chkNrpt.IsChecked = true;
         SetDiscoveryBanner(discoveryMessage, "SuccessBgBrush", "SuccessFgBrush", "SuccessDotBrush");
     }
 
     private void ApplyTexts(bool isWorkgroup)
     {
-        Title = AppLanguage.L("Fremdes Active Directory verknüpfen", "Link External Active Directory");
+        var isEdit = _existingProfile is not null;
+        Title = isEdit
+            ? AppLanguage.L("AD-Profil bearbeiten", "Edit Active Directory Profile")
+            : AppLanguage.L("Fremdes Active Directory verknüpfen", "Link External Active Directory");
+
         _txtHeaderTitle.Text = Title;
         _txtHeaderSubtitle.Text = AppLanguage.L(
             "Pro Benutzer per Windows DPAPI verschlüsselt · Automatisches LSA Kerberos-, CredMan- & Browser-SSO",
@@ -63,7 +103,9 @@ public partial class AddProfileWindow : Window
         _lblUpn.Text = AppLanguage.L("UPN / Benutzerkonto", "UPN / Account");
         _txtUpn.Tag = AppLanguage.L("z. B. max@corp-b.local", "e.g. max@corp-b.local");
         _btnDiscover.Content = "Auto-Discovery";
-        _lblPassword.Text = AppLanguage.L("Passwort", "Password");
+        _lblPassword.Text = isEdit
+            ? AppLanguage.L("Passwort (leer lassen = unverändert)", "Password (leave blank to keep)")
+            : AppLanguage.L("Passwort", "Password");
         _lblDisplayName.Text = AppLanguage.L("Anzeigename (optional)", "Display Name (optional)");
         _txtDisplayName.Tag = AppLanguage.L("z. B. Partner B AD", "e.g. Partner B AD");
 
@@ -87,13 +129,17 @@ public partial class AddProfileWindow : Window
         _btnCancel.Content = AppLanguage.L("Abbrechen", "Cancel");
         _btnSave.Content = AppLanguage.L("Speichern & Synchronisieren", "Save & Synchronize");
 
-        _txtDiscoveryStatus.Text = isWorkgroup
-            ? AppLanguage.L(
-                $"System: {_joinInfo.DisplayLabel} — Für private ADs 'Split-DNS Server' + NRPT oder 'KDC-Server' angeben.",
-                $"System: {_joinInfo.DisplayLabel} — For private ADs, specify 'Split-DNS Servers' + NRPT or 'KDC Servers'.")
-            : AppLanguage.L(
-                "Tipp: UPN eingeben und auf 'Auto-Discovery' klicken, um Realm & KDCs automatisch zu erkennen.",
-                "Tip: Enter a UPN and click 'Auto-Discovery' to detect Realm & KDCs automatically.");
+        UpdatePasswordToggleMetadata();
+
+        _txtDiscoveryStatus.Text = isEdit
+            ? AppLanguage.L("Bestehendes Profil bearbeiten. Passwort leer lassen, um gespeichertes DPAPI-Passwort zu behalten.", "Editing existing profile. Leave password empty to retain stored DPAPI password.")
+            : (isWorkgroup
+                ? AppLanguage.L(
+                    $"System: {_joinInfo.DisplayLabel} — Für private ADs 'Split-DNS Server' + NRPT oder 'KDC-Server' angeben.",
+                    $"System: {_joinInfo.DisplayLabel} — For private ADs, specify 'Split-DNS Servers' + NRPT or 'KDC Servers'.")
+                : AppLanguage.L(
+                    "Tipp: UPN eingeben und auf 'Auto-Discovery' klicken, um Realm & KDCs automatisch zu erkennen.",
+                    "Tip: Enter a UPN and click 'Auto-Discovery' to detect Realm & KDCs automatically."));
     }
 
     private void OnTogglePasswordClick(object sender, RoutedEventArgs e)
@@ -102,6 +148,7 @@ public partial class AddProfileWindow : Window
         if (_passwordVisible)
         {
             _txtPasswordPlain.Text = _pwdPassword.Password;
+            _pwdPassword.Clear();
             _pwdPassword.Visibility = Visibility.Collapsed;
             _txtPasswordPlain.Visibility = Visibility.Visible;
             _txtPasswordPlain.Focus();
@@ -110,14 +157,29 @@ public partial class AddProfileWindow : Window
         else
         {
             _pwdPassword.Password = _txtPasswordPlain.Text;
+            _txtPasswordPlain.Clear();
             _txtPasswordPlain.Visibility = Visibility.Collapsed;
             _pwdPassword.Visibility = Visibility.Visible;
             _pwdPassword.Focus();
         }
+        UpdatePasswordToggleMetadata();
+    }
+
+    private void UpdatePasswordToggleMetadata()
+    {
+        var label = _passwordVisible
+            ? AppLanguage.L("Passwort verbergen", "Hide Password")
+            : AppLanguage.L("Passwort anzeigen", "Show Password");
+        _btnTogglePassword.ToolTip = label;
+        AutomationProperties.SetName(_btnTogglePassword, label);
+        _pathEyeIcon.Data = Geometry.Parse(_passwordVisible
+            ? "M1,8 C3.5,3.5 12.5,3.5 15,8 C12.5,12.5 3.5,12.5 1,8 Z M2,2 L14,14"
+            : "M1,8 C3.5,3.5 12.5,3.5 15,8 C12.5,12.5 3.5,12.5 1,8 Z M8,10 A2,2 0 1 0 8,6 A2,2 0 1 0 8,10 Z");
     }
 
     private async void OnDiscoverClick(object sender, RoutedEventArgs e)
     {
+        _validationBanner.Visibility = Visibility.Collapsed;
         var input = _txtUpn.Text.Trim();
         if (string.IsNullOrWhiteSpace(input))
         {
@@ -134,7 +196,10 @@ public partial class AddProfileWindow : Window
 
         try
         {
-            var res = await _discovery.DiscoverAsync(input);
+            var res = await _discovery.DiscoverAsync(input, _lifetimeCts.Token);
+            if (_lifetimeCts.IsCancellationRequested)
+                return;
+
             if (!string.IsNullOrWhiteSpace(res.Realm))
                 _txtRealm.Text = res.Realm;
             if (!string.IsNullOrWhiteSpace(res.CandidateDomain))
@@ -164,6 +229,10 @@ public partial class AddProfileWindow : Window
                     "WarningBgBrush", "WarningFgBrush", "WarningDotBrush");
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Window closing
+        }
         catch (Exception ex)
         {
             SetDiscoveryBanner(
@@ -172,12 +241,14 @@ public partial class AddProfileWindow : Window
         }
         finally
         {
-            _btnDiscover.IsEnabled = true;
+            if (!_lifetimeCts.IsCancellationRequested)
+                _btnDiscover.IsEnabled = true;
         }
     }
 
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
+        _validationBanner.Visibility = Visibility.Collapsed;
         var upn = _txtUpn.Text.Trim();
         var password = _passwordVisible ? _txtPasswordPlain.Text : _pwdPassword.Password;
 
@@ -187,9 +258,36 @@ public partial class AddProfileWindow : Window
             return;
         }
 
-        if (string.IsNullOrEmpty(password))
+        if (_existingProfile is null && string.IsNullOrEmpty(password))
         {
             ShowValidationError(AppLanguage.L("Bitte das Passwort für diesen AD-Account eingeben.", "Please enter the password for this AD account."));
+            return;
+        }
+
+        var kdcProxyRaw = _txtKdcProxy.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(kdcProxyRaw) &&
+            (!Uri.TryCreate(kdcProxyRaw, UriKind.Absolute, out var proxyUri) ||
+             (proxyUri.Scheme != Uri.UriSchemeHttps && proxyUri.Scheme != Uri.UriSchemeHttp)))
+        {
+            ShowValidationError(AppLanguage.L("Ungültige KDC Proxy URL (muss mit https:// beginnen).", "Invalid KDC Proxy URL (must be an https:// URL)."));
+            return;
+        }
+
+        var dnsServers = SplitCsv(_txtDnsServers.Text);
+        foreach (var srv in dnsServers)
+        {
+            if (!IPAddress.TryParse(srv, out _))
+            {
+                ShowValidationError(AppLanguage.L($"Ungültige Split-DNS IP-Adresse: '{srv}'.", $"Invalid Split-DNS IP address: '{srv}'."));
+                return;
+            }
+        }
+
+        if (_chkNrpt.IsChecked == true && dnsServers.Count == 0)
+        {
+            ShowValidationError(AppLanguage.L(
+                "Für 'NRPT Split-DNS' bitte mindestens eine AD-DNS-Server-IP angeben oder den Schalter deaktivieren.",
+                "Specify at least one Split-DNS server IP for NRPT Split-DNS, or turn the toggle off."));
             return;
         }
 
@@ -205,23 +303,26 @@ public partial class AddProfileWindow : Window
 
             CreatedProfile = new AdProfile
             {
+                Id = _existingProfile?.Id ?? Guid.NewGuid(),
+                CreatedAtUtc = _existingProfile?.CreatedAtUtc ?? DateTimeOffset.UtcNow,
+                Enabled = _existingProfile?.Enabled ?? true,
                 DisplayName = string.IsNullOrWhiteSpace(_txtDisplayName.Text) ? realm : _txtDisplayName.Text.Trim(),
                 Upn = upn,
                 Realm = realm,
                 DnsDomain = dnsDomain,
                 HostPatterns = patterns,
                 KdcAddresses = SplitCsv(_txtKdcs.Text),
-                KdcProxyUrl = string.IsNullOrWhiteSpace(_txtKdcProxy.Text) ? null : _txtKdcProxy.Text.Trim(),
-                DnsServers = SplitCsv(_txtDnsServers.Text),
+                KdcProxyUrl = string.IsNullOrWhiteSpace(kdcProxyRaw) ? null : kdcProxyRaw,
+                DnsServers = dnsServers,
                 EnableKerberosInjection = _chkKerberos.IsChecked == true,
                 EnableCredentialManagerSync = _chkCredMan.IsChecked == true,
                 EnableBrowserAllowlist = _chkBrowser.IsChecked == true,
                 EnableZoneMap = _chkBrowser.IsChecked == true,
                 EnableWinRmTrustedHosts = _chkWinRm.IsChecked == true,
                 EnableCredSspDelegation = _chkCredSsp.IsChecked == true,
-                EnableNrpt = _chkNrpt.IsChecked == true && SplitCsv(_txtDnsServers.Text).Count > 0
+                EnableNrpt = _chkNrpt.IsChecked == true && dnsServers.Count > 0
             };
-            EnteredPassword = password;
+            EnteredPassword = string.IsNullOrEmpty(password) ? null : password;
 
             DialogResult = true;
             Close();
@@ -238,6 +339,15 @@ public partial class AddProfileWindow : Window
         Close();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        try { _lifetimeCts.Cancel(); } catch { }
+        _lifetimeCts.Dispose();
+        _pwdPassword.Clear();
+        _txtPasswordPlain.Clear();
+        base.OnClosed(e);
+    }
+
     private void ShowValidationError(string message)
     {
         _txtValidation.Text = message;
@@ -246,9 +356,9 @@ public partial class AddProfileWindow : Window
 
     private void SetDiscoveryBanner(string text, string bgKey, string fgKey, string dotKey)
     {
-        _discoveryBanner.Background = (Brush)FindResource(bgKey);
-        _txtDiscoveryStatus.Foreground = (Brush)FindResource(fgKey);
-        _discoveryDot.Fill = (Brush)FindResource(dotKey);
+        _discoveryBanner.SetResourceReference(Border.BackgroundProperty, bgKey);
+        _txtDiscoveryStatus.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        _discoveryDot.SetResourceReference(Shape.FillProperty, dotKey);
         _txtDiscoveryStatus.Text = text;
     }
 

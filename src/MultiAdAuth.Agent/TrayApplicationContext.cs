@@ -1,4 +1,5 @@
 using System.Net.NetworkInformation;
+using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -17,6 +18,8 @@ public sealed class TrayApplicationContext : IDisposable
     private readonly MultiAdSyncCoordinator _coordinator;
     private readonly AgentPipeServer _pipeServer;
     private readonly WinForms.NotifyIcon _notifyIcon;
+    private readonly WinForms.ContextMenuStrip _trayMenu;
+    private readonly Drawing.Font _manageFont;
     private readonly DispatcherTimer _refreshTimer;
 
     private readonly WinForms.ToolStripMenuItem _miManage = new();
@@ -28,18 +31,23 @@ public sealed class TrayApplicationContext : IDisposable
     private readonly WinForms.ToolStripMenuItem _miExit = new();
 
     private readonly SemaphoreSlim _syncLock = new(1, 1);
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly Lock _networkTriggerLock = new();
+
     private SyncReport? _lastReport;
     private MainWindow? _statusWindow;
     private DateTimeOffset _lastNetworkTrigger = DateTimeOffset.MinValue;
+    private volatile bool _disposed;
 
     public TrayApplicationContext()
     {
         _coordinator = new MultiAdSyncCoordinator(_vault, _lsaManager, _credManSync);
         _pipeServer = new AgentPipeServer(HandleAgentRequestAsync);
 
-        _miManage.Font = new Drawing.Font("Segoe UI", 9.5f, Drawing.FontStyle.Bold);
+        _manageFont = new Drawing.Font("Segoe UI", 9.5f, Drawing.FontStyle.Bold);
+        _miManage.Font = _manageFont;
         _miManage.Click += (_, _) => ShowStatusWindow();
-        _miSync.Click += async (_, _) => await SyncSafeAsync();
+        _miSync.Click += async (_, _) => await RunBackgroundSyncAsync();
         _miPurge.Click += (_, _) => PurgeSession();
         _miLangDe.Click += (_, _) => SwitchLanguage(AppLanguageKind.German);
         _miLangEn.Click += (_, _) => SwitchLanguage(AppLanguageKind.English);
@@ -47,24 +55,24 @@ public sealed class TrayApplicationContext : IDisposable
 
         _miLangRoot.DropDownItems.AddRange([_miLangDe, _miLangEn]);
 
-        var menu = new WinForms.ContextMenuStrip
+        _trayMenu = new WinForms.ContextMenuStrip
         {
             Renderer = new ModernTrayRenderer(),
             ShowImageMargin = false
         };
-        menu.Items.Add(_miManage);
-        menu.Items.Add(_miSync);
-        menu.Items.Add(_miPurge);
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add(_miLangRoot);
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add(_miExit);
+        _trayMenu.Items.Add(_miManage);
+        _trayMenu.Items.Add(_miSync);
+        _trayMenu.Items.Add(_miPurge);
+        _trayMenu.Items.Add(new WinForms.ToolStripSeparator());
+        _trayMenu.Items.Add(_miLangRoot);
+        _trayMenu.Items.Add(new WinForms.ToolStripSeparator());
+        _trayMenu.Items.Add(_miExit);
 
         _notifyIcon = new WinForms.NotifyIcon
         {
             Icon = AppIconHelper.GetAppIcon(),
             Text = "Multi-AD Authentication Agent",
-            ContextMenuStrip = menu,
+            ContextMenuStrip = _trayMenu,
             Visible = true
         };
         _notifyIcon.DoubleClick += (_, _) => ShowStatusWindow();
@@ -75,64 +83,144 @@ public sealed class TrayApplicationContext : IDisposable
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
-        _refreshTimer.Tick += async (_, _) => await SyncSafeAsync();
+        _refreshTimer.Tick += async (_, _) => await RunBackgroundSyncAsync();
         _refreshTimer.Start();
 
         _pipeServer.Start();
-        _ = SyncSafeAsync();
+        _ = RunBackgroundSyncAsync();
     }
 
     private void SwitchLanguage(AppLanguageKind language)
     {
         AppLanguage.SetLanguage(language);
         ApplyTrayLanguage();
-        _statusWindow?.ApplyLanguage();
+        RunOnUiThread(() =>
+        {
+            if (_statusWindow is { IsLoaded: true })
+                _statusWindow.ApplyLanguage();
+        });
     }
 
     private void ApplyTrayLanguage()
     {
-        _miManage.Text = AppLanguage.L("Dashboard & AD-Konten öffnen...", "Open Dashboard && AD Accounts...");
-        _miSync.Text = AppLanguage.L("Jetzt synchronisieren", "Synchronize Now");
-        _miPurge.Text = AppLanguage.L("Session-Credentials entfernen (Pause)", "Purge Session Credentials (Pause)");
-        _miLangRoot.Text = AppLanguage.L("Sprache / Language", "Language / Sprache");
-        _miLangDe.Checked = AppLanguage.IsGerman;
-        _miLangEn.Checked = !AppLanguage.IsGerman;
-        _miExit.Text = AppLanguage.L("Beenden", "Exit");
+        RunOnUiThread(() =>
+        {
+            _miManage.Text = AppLanguage.L("Dashboard && AD-Konten öffnen...", "Open Dashboard && AD Accounts...");
+            _miSync.Text = AppLanguage.L("Jetzt synchronisieren", "Synchronize Now");
+            _miPurge.Text = AppLanguage.L("Session-Credentials entfernen (Pause)", "Purge Session Credentials (Pause)");
+            _miLangRoot.Text = AppLanguage.L("Sprache / Language", "Language / Sprache");
+            _miLangDe.Checked = AppLanguage.IsGerman;
+            _miLangEn.Checked = !AppLanguage.IsGerman;
+            _miExit.Text = AppLanguage.L("Beenden", "Exit");
 
-        if (_lastReport is not null)
-            UpdateTrayTooltip(_lastReport);
+            var report = Volatile.Read(ref _lastReport);
+            if (report is not null)
+                UpdateTrayTooltipUi(report);
+        });
+    }
+
+    private async Task RunBackgroundSyncAsync()
+    {
+        if (_disposed)
+            return;
+
+        try
+        {
+            await SyncSafeAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown in progress
+        }
+        catch (Exception ex)
+        {
+            ShowBalloonSafe(
+                AppLanguage.L("Multi-AD Synchronisationsfehler", "Multi-AD Sync Error"),
+                ex.Message,
+                WinForms.ToolTipIcon.Warning);
+        }
     }
 
     private async Task<SyncReport> SyncSafeAsync()
     {
-        await _syncLock.WaitAsync().ConfigureAwait(false);
+        if (_disposed)
+            throw new OperationCanceledException();
+
+        var ct = _shutdownCts.Token;
+        await _syncLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await TryClaimLogonHandoffAsync().ConfigureAwait(false);
-            var report = await _coordinator.SyncAllAsync().ConfigureAwait(false);
-            _lastReport = report;
-            _statusWindow?.UpdateReport(report);
-            UpdateTrayTooltip(report);
+            await TryClaimLogonHandoffAsync(ct).ConfigureAwait(false);
+            var report = await _coordinator.SyncAllAsync(ct).ConfigureAwait(false);
+            Volatile.Write(ref _lastReport, report);
+
+            RunOnUiThread(() =>
+            {
+                if (_statusWindow is { IsLoaded: true })
+                    _statusWindow.UpdateReport(report);
+                UpdateTrayTooltipUi(report);
+            });
+
             return report;
         }
         finally
         {
-            _syncLock.Release();
+            if (!_disposed)
+                _syncLock.Release();
         }
     }
 
-    private async Task TryClaimLogonHandoffAsync()
+    private async Task<(bool Removed, string Message, SyncReport? UpdatedReport)> RemoveProfileSafeAsync(Guid profileId)
+    {
+        if (_disposed)
+            return (false, "Shutting down.", Volatile.Read(ref _lastReport));
+
+        var ct = _shutdownCts.Token;
+        await _syncLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var (removed, msg) = await _coordinator.RemoveProfileCompletelyAsync(profileId, ct).ConfigureAwait(false);
+            var existing = Volatile.Read(ref _lastReport);
+            if (removed && existing is not null)
+            {
+                existing = new SyncReport
+                {
+                    SyncedAtUtc = DateTimeOffset.UtcNow,
+                    ServicePolicySynced = !msg.Contains("Service note:", StringComparison.OrdinalIgnoreCase),
+                    ServicePolicyMessage = msg,
+                    Profiles = existing.Profiles.Where(p => p.ProfileId != profileId).ToList()
+                };
+                Volatile.Write(ref _lastReport, existing);
+            }
+
+            RunOnUiThread(() =>
+            {
+                if (_statusWindow is { IsLoaded: true } && existing is not null)
+                    _statusWindow.UpdateReport(existing);
+                if (existing is not null)
+                    UpdateTrayTooltipUi(existing);
+            });
+
+            return (removed, msg, existing);
+        }
+        finally
+        {
+            if (!_disposed)
+                _syncLock.Release();
+        }
+    }
+
+    private async Task TryClaimLogonHandoffAsync(CancellationToken ct)
     {
         var handoff = await IpcClient.SendServiceRequestAsync(new ServiceRequest
         {
             Command = ServiceCommand.ClaimLogonHandoff
-        }).ConfigureAwait(false);
+        }, timeoutMs: 1200, cancellationToken: ct).ConfigureAwait(false);
 
         if (handoff.Success && handoff.HandoffPayload is { } payload)
         {
             _vault.SaveProfile(payload.Profile, payload.AdPassword);
-            _notifyIcon.ShowBalloonTip(
-                3500,
+            ShowBalloonSafe(
                 AppLanguage.L("Multi-AD Anmeldung", "Multi-AD Sign-in"),
                 AppLanguage.L(
                     $"SSO wird automatisch für {payload.Profile.Upn} ({payload.Profile.Realm}) aktiviert.",
@@ -141,8 +229,11 @@ public sealed class TrayApplicationContext : IDisposable
         }
     }
 
-    private void UpdateTrayTooltip(SyncReport report)
+    private void UpdateTrayTooltipUi(SyncReport report)
     {
+        if (_disposed)
+            return;
+
         var okCount = report.Profiles.Count(p => p.OverallSuccess);
         var total = report.Profiles.Count;
         var text = AppLanguage.L(
@@ -151,19 +242,33 @@ public sealed class TrayApplicationContext : IDisposable
         _notifyIcon.Text = text.Length > 63 ? text[..63] : text;
     }
 
+    private void ShowBalloonSafe(string title, string text, WinForms.ToolTipIcon icon)
+    {
+        RunOnUiThread(() =>
+        {
+            if (!_disposed && _notifyIcon.Visible)
+                _notifyIcon.ShowBalloonTip(3000, title, text, icon);
+        });
+    }
+
     private void ShowStatusWindow()
     {
-        Application.Current.Dispatcher.Invoke(() =>
+        RunOnUiThread(() =>
         {
+            if (_disposed)
+                return;
+
             if (_statusWindow is null || !_statusWindow.IsLoaded)
             {
                 _statusWindow = new MainWindow(
                     _vault,
                     _lsaManager,
                     SyncSafeAsync,
+                    RemoveProfileSafeAsync,
                     PurgeSession,
                     SwitchLanguage,
-                    _lastReport);
+                    Volatile.Read(ref _lastReport));
+                _statusWindow.Closed += (_, _) => _statusWindow = null;
                 _statusWindow.Show();
             }
             else
@@ -178,8 +283,7 @@ public sealed class TrayApplicationContext : IDisposable
     private void PurgeSession()
     {
         _coordinator.PurgeAllSessionCredentials();
-        _notifyIcon.ShowBalloonTip(
-            2500,
+        ShowBalloonSafe(
             "Multi-AD Auth",
             AppLanguage.L(
                 "Alle verwalteten Session-Tickets & CredMan-Einträge wurden entfernt.",
@@ -190,20 +294,29 @@ public sealed class TrayApplicationContext : IDisposable
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
         if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.SessionLogon or SessionSwitchReason.RemoteConnect)
-            _ = SyncSafeAsync();
+            _ = RunBackgroundSyncAsync();
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
     {
-        var now = DateTimeOffset.UtcNow;
-        if (now - _lastNetworkTrigger < TimeSpan.FromSeconds(3))
-            return;
+        lock (_networkTriggerLock)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastNetworkTrigger < TimeSpan.FromSeconds(3))
+                return;
+            _lastNetworkTrigger = now;
+        }
 
-        _lastNetworkTrigger = now;
         _ = Task.Run(async () =>
         {
-            await Task.Delay(2000).ConfigureAwait(false);
-            await SyncSafeAsync().ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(2000, _shutdownCts.Token).ConfigureAwait(false);
+                await RunBackgroundSyncAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
         });
     }
 
@@ -236,24 +349,43 @@ public sealed class TrayApplicationContext : IDisposable
         SessionId = System.Diagnostics.Process.GetCurrentProcess().SessionId,
         CurrentWindowsUser = AgentPipeServer.GetCurrentUserName(),
         ConfiguredProfileCount = _vault.GetAllProfiles().Count,
-        LastSyncReport = _lastReport
+        LastSyncReport = Volatile.Read(ref _lastReport)
     };
+
+    private static void RunOnUiThread(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+            return;
+
+        if (dispatcher.CheckAccess())
+            action();
+        else
+            dispatcher.BeginInvoke(action);
+    }
 
     private void ExitApplication()
     {
         _notifyIcon.Visible = false;
-        Application.Current.Dispatcher.Invoke(() => Application.Current.Shutdown(0));
+        RunOnUiThread(() => Application.Current?.Shutdown(0));
     }
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        try { _shutdownCts.Cancel(); } catch { }
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         _refreshTimer.Stop();
         _pipeServer.Dispose();
+
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
-        _syncLock.Dispose();
+        _trayMenu.Dispose();
+        _manageFont.Dispose();
     }
 
     private sealed class ModernTrayRenderer : WinForms.ToolStripProfessionalRenderer
@@ -263,10 +395,24 @@ public sealed class TrayApplicationContext : IDisposable
 
     private sealed class ModernTrayColorTable : WinForms.ProfessionalColorTable
     {
-        public override Drawing.Color MenuBorder => Drawing.Color.FromArgb(226, 232, 240);
-        public override Drawing.Color ToolStripDropDownBackground => Drawing.Color.White;
-        public override Drawing.Color MenuItemSelected => Drawing.Color.FromArgb(239, 246, 255);
-        public override Drawing.Color MenuItemBorder => Drawing.Color.FromArgb(191, 219, 254);
-        public override Drawing.Color SeparatorDark => Drawing.Color.FromArgb(226, 232, 240);
+        public override Drawing.Color MenuBorder => ThemePalette.IsDark
+            ? Drawing.Color.FromArgb(38, 51, 77)
+            : Drawing.Color.FromArgb(226, 232, 240);
+
+        public override Drawing.Color ToolStripDropDownBackground => ThemePalette.IsDark
+            ? Drawing.Color.FromArgb(22, 32, 51)
+            : Drawing.Color.White;
+
+        public override Drawing.Color MenuItemSelected => ThemePalette.IsDark
+            ? Drawing.Color.FromArgb(30, 41, 59)
+            : Drawing.Color.FromArgb(239, 246, 255);
+
+        public override Drawing.Color MenuItemBorder => ThemePalette.IsDark
+            ? Drawing.Color.FromArgb(59, 130, 246)
+            : Drawing.Color.FromArgb(191, 219, 254);
+
+        public override Drawing.Color SeparatorDark => ThemePalette.IsDark
+            ? Drawing.Color.FromArgb(38, 51, 77)
+            : Drawing.Color.FromArgb(226, 232, 240);
     }
 }

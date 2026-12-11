@@ -30,4 +30,5 @@ private:
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus = CPUS_INVALID;
     CMultiAdCredential* _pCredential = nullptr;
     bool _enabled = true;
+    bool _isGerman = false;
 };

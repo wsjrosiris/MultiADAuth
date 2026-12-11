@@ -45,13 +45,15 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         if (!string.IsNullOrWhiteSpace(mappedUser))
         {
             localUser = mappedUser.Trim();
+            EnsureNotLocalAdministrator(localUser);
             var storedSecret = ReadShadowSecret(localUser);
             if (string.IsNullOrEmpty(storedSecret))
             {
                 throw new InvalidOperationException(
                     $"Dem Konto '{upn}' ist '{localUser}' zugewiesen, aber es ist kein lokales Passwort hinterlegt.");
             }
-            return new ProvisionedLocalAccount(".", localUser, storedSecret, ResolveUserSid(localUser));
+            var mappedSid = ResolveUserSid(localUser);
+            return new ProvisionedLocalAccount(".", localUser, storedSecret, mappedSid);
         }
 
         if ((_registry.GetDword(LockscreenBase, "AutoProvisionLocalShadowAccount") ?? 1) != 1)
@@ -61,18 +63,19 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         }
 
         localUser = BuildDeterministicShadowUsername(samAccount, realm);
+        EnsureNotLocalAdministrator(localUser);
         var secret = ReadShadowSecret(localUser);
 
         if (string.IsNullOrEmpty(secret))
         {
             secret = GenerateStrongPassword();
-            EnsureLocalUserWithPassword(localUser, upn, secret);
+            EnsureLocalUserWithPassword(localUser, upn, secret, allowExistingReset: false);
             SaveShadowSecret(localUser, secret);
         }
         else
         {
-            // Ensure account still exists (and sync password if needed)
-            EnsureLocalUserWithPassword(localUser, upn, secret);
+            // Ensure account still exists (and sync password only when managed secret existed)
+            EnsureLocalUserWithPassword(localUser, upn, secret, allowExistingReset: true);
         }
 
         var sid = ResolveUserSid(localUser);
@@ -104,21 +107,48 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         if (string.IsNullOrWhiteSpace(b64))
             return null;
 
+        byte[]? plain = null;
         try
         {
-            var plain = ProtectedData.Unprotect(Convert.FromBase64String(b64), SecretEntropy, DataProtectionScope.LocalMachine);
+            var cipher = Convert.FromBase64String(b64);
+            try
+            {
+                plain = ProtectedData.Unprotect(cipher, SecretEntropy, DataProtectionScope.CurrentUser);
+            }
+            catch (CryptographicException)
+            {
+                // Migrate legacy LocalMachine-protected entry
+                plain = ProtectedData.Unprotect(cipher, SecretEntropy, DataProtectionScope.LocalMachine);
+                _registry.EnsureAdminOnlySubKey(ShadowSecretsBase);
+                var upgraded = ProtectedData.Protect(plain, SecretEntropy, DataProtectionScope.CurrentUser);
+                _registry.SetString(ShadowSecretsBase, localUser.ToLowerInvariant(), Convert.ToBase64String(upgraded));
+            }
             return Encoding.UTF8.GetString(plain);
         }
         catch
         {
             return null;
         }
+        finally
+        {
+            if (plain is not null)
+                CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     private void SaveShadowSecret(string localUser, string password)
     {
-        var cipher = ProtectedData.Protect(Encoding.UTF8.GetBytes(password), SecretEntropy, DataProtectionScope.LocalMachine);
-        _registry.SetString(ShadowSecretsBase, localUser.ToLowerInvariant(), Convert.ToBase64String(cipher));
+        _registry.EnsureAdminOnlySubKey(ShadowSecretsBase);
+        var plainBytes = Encoding.UTF8.GetBytes(password);
+        try
+        {
+            var cipher = ProtectedData.Protect(plainBytes, SecretEntropy, DataProtectionScope.CurrentUser);
+            _registry.SetString(ShadowSecretsBase, localUser.ToLowerInvariant(), Convert.ToBase64String(cipher));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plainBytes);
+        }
     }
 
     private static string GenerateStrongPassword()
@@ -130,18 +160,58 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         var all = upper + lower + digits + special;
 
         var chars = new char[28];
-        chars[0] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
-        chars[1] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
-        chars[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
-        chars[3] = special[RandomNumberGenerator.GetInt32(special.Length)];
-        for (int i = 4; i < chars.Length; i++)
-            chars[i] = all[RandomNumberGenerator.GetInt32(all.Length)];
+        try
+        {
+            chars[0] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
+            chars[1] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
+            chars[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
+            chars[3] = special[RandomNumberGenerator.GetInt32(special.Length)];
+            for (int i = 4; i < chars.Length; i++)
+                chars[i] = all[RandomNumberGenerator.GetInt32(all.Length)];
 
-        RandomNumberGenerator.Shuffle(chars);
-        return new string(chars);
+            RandomNumberGenerator.Shuffle(chars);
+            return new string(chars);
+        }
+        finally
+        {
+            Array.Clear(chars);
+        }
     }
 
-    private static void EnsureLocalUserWithPassword(string localUser, string upn, string password)
+    private static void EnsureNotLocalAdministrator(string localUser)
+    {
+        if (localUser.Equals("Administrator", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Mapping an untrusted AD user to the built-in Administrator account is blocked.");
+
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var adminsGroup = ((NTAccount)adminsSid.Translate(typeof(NTAccount))).Value;
+        var slash = adminsGroup.IndexOf('\\');
+        if (slash >= 0)
+            adminsGroup = adminsGroup[(slash + 1)..];
+
+        if (NetLocalGroupGetMembers(null, adminsGroup, 1, out var bufPtr, -1, out var entriesRead, out _, IntPtr.Zero) == 0 && bufPtr != IntPtr.Zero)
+        {
+            try
+            {
+                var elemSize = Marshal.SizeOf<LOCALGROUP_MEMBERS_INFO_1>();
+                for (int i = 0; i < entriesRead; i++)
+                {
+                    var item = Marshal.PtrToStructure<LOCALGROUP_MEMBERS_INFO_1>(IntPtr.Add(bufPtr, i * elemSize));
+                    if (!string.IsNullOrEmpty(item.lgrmi1_name) &&
+                        item.lgrmi1_name.Equals(localUser, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new UnauthorizedAccessException($"Target local account '{localUser}' is a member of Administrators and cannot be used as a shadow target.");
+                    }
+                }
+            }
+            finally
+            {
+                NetApiBufferFree(bufPtr);
+            }
+        }
+    }
+
+    private static void EnsureLocalUserWithPassword(string localUser, string upn, string password, bool allowExistingReset)
     {
         var info = new USER_INFO_1
         {
@@ -158,6 +228,9 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         var status = NetUserAdd(null, 1, ref info, out _);
         if (status == 2224) // NERR_UserExists
         {
+            if (!allowExistingReset && !IsManagedShadowAccountComment(localUser))
+                throw new InvalidOperationException($"Existing local account '{localUser}' is not managed by MultiAdAuth.");
+
             var pwInfo = new USER_INFO_1003 { usri1003_password = password };
             var setStatus = NetUserSetInfo(null, localUser, 1003, ref pwInfo, out _);
             if (setStatus != 0)
@@ -184,6 +257,23 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         }
     }
 
+    private static bool IsManagedShadowAccountComment(string localUser)
+    {
+        if (NetUserGetInfo(null, localUser, 1, out var bufPtr) != 0 || bufPtr == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            var info = Marshal.PtrToStructure<USER_INFO_1>(bufPtr);
+            return !string.IsNullOrEmpty(info.usri1_comment) &&
+                   info.usri1_comment.StartsWith("Multi-AD Shadow Account (", StringComparison.Ordinal);
+        }
+        finally
+        {
+            NetApiBufferFree(bufPtr);
+        }
+    }
+
     private static string ResolveUserSid(string localUser)
     {
         try
@@ -192,9 +282,9 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
             var sid = (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier));
             return sid.Value;
         }
-        catch
+        catch (Exception ex)
         {
-            return string.Empty;
+            throw new InvalidOperationException($"Could not resolve SID for local account '{localUser}'.", ex);
         }
     }
 
@@ -223,12 +313,29 @@ public sealed class WindowsLocalAccountProvisioner : ILocalAccountProvisioner
         public string lgrmi3_domainandname;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct LOCALGROUP_MEMBERS_INFO_1
+    {
+        public IntPtr lgrmi1_sid;
+        public int lgrmi1_sidusage;
+        public string? lgrmi1_name;
+    }
+
     [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int NetUserAdd(string? servername, int level, ref USER_INFO_1 buf, out uint parm_err);
+
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int NetUserGetInfo(string? servername, string username, int level, out IntPtr bufptr);
 
     [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int NetUserSetInfo(string? servername, string username, int level, ref USER_INFO_1003 buf, out uint parm_err);
 
     [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int NetLocalGroupAddMembers(string? servername, string groupname, int level, ref LOCALGROUP_MEMBERS_INFO_3 buf, int totalentries);
+
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int NetLocalGroupGetMembers(string? servername, string localgroupname, int level, out IntPtr bufptr, int prefmaxlen, out int entriesread, out int totalentries, IntPtr resumehandle);
+
+    [DllImport("netapi32.dll")]
+    private static extern int NetApiBufferFree(IntPtr buffer);
 }

@@ -102,15 +102,27 @@ public sealed class AdProfile
             throw new ArgumentException("Identity must not be empty.", nameof(identity));
 
         var trimmed = identity.Trim();
-        var atIndex = trimmed.IndexOf('@');
-        if (atIndex > 0 && atIndex < trimmed.Length - 1)
+        var atCount = trimmed.Count(c => c == '@');
+        var slashCount = trimmed.Count(c => c == '\\');
+
+        if (atCount > 1 || slashCount > 1 || (atCount > 0 && slashCount > 0))
+            throw new ArgumentException($"Identity '{identity}' has ambiguous UPN/domain separators.", nameof(identity));
+
+        if (atCount == 1)
         {
+            var atIndex = trimmed.IndexOf('@');
+            if (atIndex <= 0 || atIndex >= trimmed.Length - 1)
+                throw new ArgumentException($"Identity '{identity}' has an invalid UPN format.", nameof(identity));
+
             return (trimmed[..atIndex], trimmed[(atIndex + 1)..]);
         }
 
-        var slashIndex = trimmed.IndexOf('\\');
-        if (slashIndex > 0 && slashIndex < trimmed.Length - 1)
+        if (slashCount == 1)
         {
+            var slashIndex = trimmed.IndexOf('\\');
+            if (slashIndex <= 0 || slashIndex >= trimmed.Length - 1)
+                throw new ArgumentException($"Identity '{identity}' has an invalid DOMAIN\\user format.", nameof(identity));
+
             return (trimmed[(slashIndex + 1)..], trimmed[..slashIndex]);
         }
 
@@ -137,10 +149,11 @@ public sealed class AdProfile
 
     public string GetCredentialManagerUserName()
     {
-        if (Upn.Contains('@') || Upn.Contains('\\'))
-            return Upn.Trim();
+        var trimmed = Upn.Trim();
+        if (trimmed.Contains('@') || trimmed.Contains('\\'))
+            return trimmed;
 
         var dom = !string.IsNullOrWhiteSpace(NetBiosDomain) ? NetBiosDomain.Trim() : DnsDomain.Trim();
-        return string.IsNullOrWhiteSpace(dom) ? Upn.Trim() : $"{dom}\\{Upn.Trim()}";
+        return string.IsNullOrWhiteSpace(dom) ? trimmed : $"{dom}\\{trimmed}";
     }
 }

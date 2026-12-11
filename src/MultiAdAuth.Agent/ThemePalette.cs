@@ -87,6 +87,8 @@ internal static class ThemePalette
     private static void SetBrush(ResourceDictionary res, string key, string hex)
     {
         var color = (Color)ColorConverter.ConvertFromString(hex);
-        res[key] = new SolidColorBrush(color);
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        res[key] = brush;
     }
 }

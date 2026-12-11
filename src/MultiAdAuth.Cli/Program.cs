@@ -2,54 +2,79 @@ using System.Text;
 using MultiAdAuth.Core.Models;
 using MultiAdAuth.Core.Services;
 
-var filteredArgs = ExtractLanguageFlag(args);
-
-if (filteredArgs.Length == 0 || filteredArgs[0] is "-h" or "--help" or "help")
+try
 {
-    PrintHelp();
-    return 0;
+    var (filteredArgs, langError) = ExtractLanguageFlag(args);
+    if (langError is not null)
+    {
+        Console.Error.WriteLine(langError);
+        return 1;
+    }
+
+    if (filteredArgs.Length == 0 || filteredArgs[0] is "-h" or "--help" or "help")
+    {
+        PrintHelp();
+        return 0;
+    }
+
+    var command = filteredArgs[0].ToLowerInvariant();
+    var rest = filteredArgs[1..];
+
+    var vault = new DpapiVault();
+    var lsa = new LsaKerberosManager();
+    var credMan = new CredentialManagerSync();
+    var discovery = new AdDiscoveryService();
+    var coordinator = new MultiAdSyncCoordinator(vault, lsa, credMan);
+
+    return command switch
+    {
+        "discover" => await CmdDiscoverAsync(rest, discovery),
+        "resolve" => CmdResolve(rest, vault),
+        "add" => await CmdAddAsync(rest, vault, discovery, coordinator),
+        "list" => CmdList(vault),
+        "remove" => await CmdRemoveAsync(rest, vault, coordinator),
+        "sync" => await CmdSyncAsync(coordinator),
+        "tickets" => CmdTickets(lsa),
+        "status" => await CmdStatusAsync(vault),
+        "purge" => await CmdPurgeAsync(coordinator),
+        "test-sso" => await CmdTestSsoAsync(rest, vault, discovery, lsa, credMan),
+        "lockscreen" => await CmdLockscreenAsync(rest),
+        _ => UnknownCommand(command)
+    };
+}
+catch (UnauthorizedAccessException ex)
+{
+    Console.Error.WriteLine(AppLanguage.L(
+        $"Zugriff verweigert (Administratorrechte erforderlich?): {ex.Message}",
+        $"Access denied (run as Administrator?): {ex.Message}"));
+    return 1;
+}
+catch (Exception ex) when (ex is ArgumentException or IOException or System.Text.Json.JsonException or TimeoutException)
+{
+    Console.Error.WriteLine($"{AppLanguage.L("Fehler", "Error")}: {ex.Message}");
+    return 1;
 }
 
-var command = filteredArgs[0].ToLowerInvariant();
-var rest = filteredArgs[1..];
-
-var vault = new DpapiVault();
-var lsa = new LsaKerberosManager();
-var credMan = new CredentialManagerSync();
-var discovery = new AdDiscoveryService();
-var coordinator = new MultiAdSyncCoordinator(vault, lsa, credMan);
-
-return command switch
-{
-    "discover" => await CmdDiscoverAsync(rest, discovery),
-    "resolve" => CmdResolve(rest, vault),
-    "add" => await CmdAddAsync(rest, vault, discovery, coordinator),
-    "list" => CmdList(vault),
-    "remove" => await CmdRemoveAsync(rest, vault, coordinator),
-    "sync" => await CmdSyncAsync(coordinator),
-    "tickets" => CmdTickets(lsa),
-    "status" => await CmdStatusAsync(vault),
-    "purge" => CmdPurge(coordinator),
-    "test-sso" => await CmdTestSsoAsync(rest, vault, discovery, lsa, credMan),
-    "lockscreen" => await CmdLockscreenAsync(rest),
-    _ => UnknownCommand(command)
-};
-
-static string[] ExtractLanguageFlag(string[] inputArgs)
+static (string[] Args, string? Error) ExtractLanguageFlag(string[] inputArgs)
 {
     var output = new List<string>(inputArgs.Length);
     for (int i = 0; i < inputArgs.Length; i++)
     {
-        if (inputArgs[i].Equals("--lang", StringComparison.OrdinalIgnoreCase) && i + 1 < inputArgs.Length)
+        if (inputArgs[i].Equals("--lang", StringComparison.OrdinalIgnoreCase))
         {
-            if (AppLanguage.TryParse(inputArgs[i + 1], out var kind))
-                AppLanguage.SetSessionOverride(kind);
+            if (i + 1 >= inputArgs.Length)
+                return ([], "Missing value for '--lang'. Expected 'de' or 'en'.");
+
+            if (!AppLanguage.TryParse(inputArgs[i + 1], out var kind))
+                return ([], $"Unsupported '--lang' value '{inputArgs[i + 1]}'. Expected 'de' or 'en'.");
+
+            AppLanguage.SetSessionOverride(kind);
             i++;
             continue;
         }
         output.Add(inputArgs[i]);
     }
-    return [.. output];
+    return ([.. output], null);
 }
 
 static void PrintHelp()
@@ -203,15 +228,34 @@ static async Task<int> CmdAddAsync(
     AdDiscoveryService discovery,
     MultiAdSyncCoordinator coordinator)
 {
-    var opts = ParseOptions(args);
+    var (opts, flags, parseErr) = ParseOptionsStrict(
+        args,
+        valueOptions: ["--upn", "--name", "--realm", "--domain", "--patterns", "--kdc", "--kdc-proxy", "--dns"],
+        switchOptions: ["--password-stdin", "--no-kerb", "--no-credman", "--no-browser", "--no-zonemap", "--no-winrm", "--credssp", "--nrpt"]);
+    if (parseErr is not null)
+    {
+        Console.Error.WriteLine(parseErr);
+        return 1;
+    }
+
     if (!opts.TryGetValue("--upn", out var upn) || string.IsNullOrWhiteSpace(upn))
     {
         Console.Error.WriteLine(AppLanguage.L("Fehler: --upn <user@domain> ist erforderlich.", "Error: --upn <user@domain> is required."));
         return 1;
     }
 
-    var (_, parsedDomain) = AdProfile.ParseIdentity(upn, opts.GetValueOrDefault("--domain"));
-    var disc = await discovery.DiscoverAsync(upn);
+    string parsedDomain;
+    try
+    {
+        (_, parsedDomain) = AdProfile.ParseIdentity(upn, opts.GetValueOrDefault("--domain"));
+    }
+    catch (ArgumentException ex)
+    {
+        Console.Error.WriteLine($"{AppLanguage.L("Fehler", "Error")}: {ex.Message}");
+        return 1;
+    }
+
+    var disc = await discovery.DiscoverAsync(opts.GetValueOrDefault("--domain") ?? upn);
 
     var dnsDomain = opts.GetValueOrDefault("--domain")
         ?? (!string.IsNullOrWhiteSpace(disc.CandidateDomain) ? disc.CandidateDomain : parsedDomain.ToLowerInvariant());
@@ -231,7 +275,7 @@ static async Task<int> CmdAddAsync(
         : [];
 
     string password;
-    if (args.Contains("--password-stdin", StringComparer.OrdinalIgnoreCase))
+    if (flags.Contains("--password-stdin"))
     {
         password = (await Console.In.ReadLineAsync()) ?? string.Empty;
     }
@@ -258,13 +302,13 @@ static async Task<int> CmdAddAsync(
         KdcAddresses = kdcs,
         KdcProxyUrl = opts.GetValueOrDefault("--kdc-proxy"),
         DnsServers = dnsServers,
-        EnableKerberosInjection = !args.Contains("--no-kerb", StringComparer.OrdinalIgnoreCase),
-        EnableCredentialManagerSync = !args.Contains("--no-credman", StringComparer.OrdinalIgnoreCase),
-        EnableBrowserAllowlist = !args.Contains("--no-browser", StringComparer.OrdinalIgnoreCase),
-        EnableZoneMap = !args.Contains("--no-zonemap", StringComparer.OrdinalIgnoreCase),
-        EnableWinRmTrustedHosts = !args.Contains("--no-winrm", StringComparer.OrdinalIgnoreCase),
-        EnableCredSspDelegation = args.Contains("--credssp", StringComparer.OrdinalIgnoreCase),
-        EnableNrpt = args.Contains("--nrpt", StringComparer.OrdinalIgnoreCase) || dnsServers.Count > 0
+        EnableKerberosInjection = !flags.Contains("--no-kerb"),
+        EnableCredentialManagerSync = !flags.Contains("--no-credman"),
+        EnableBrowserAllowlist = !flags.Contains("--no-browser"),
+        EnableZoneMap = !flags.Contains("--no-zonemap"),
+        EnableWinRmTrustedHosts = !flags.Contains("--no-winrm"),
+        EnableCredSspDelegation = flags.Contains("--credssp"),
+        EnableNrpt = flags.Contains("--nrpt") || dnsServers.Count > 0
     };
 
     vault.SaveProfile(profile, password);
@@ -274,7 +318,8 @@ static async Task<int> CmdAddAsync(
 
     var report = await coordinator.SyncAllAsync();
     PrintSyncReport(report);
-    return 0;
+    await IpcClient.SendAgentRequestAsync(new AgentRequest { Command = AgentCommand.TriggerSync });
+    return IsReportHealthy(report) ? 0 : 1;
 }
 
 static int CmdList(DpapiVault vault)
@@ -318,9 +363,10 @@ static async Task<int> CmdRemoveAsync(string[] args, DpapiVault vault, MultiAdSy
         return 1;
     }
 
-    var (_, msg) = await coordinator.RemoveProfileCompletelyAsync(profile.Id);
+    var (removed, msg) = await coordinator.RemoveProfileCompletelyAsync(profile.Id);
     Console.WriteLine(msg);
-    return 0;
+    await IpcClient.SendAgentRequestAsync(new AgentRequest { Command = AgentCommand.TriggerSync });
+    return removed ? 0 : 1;
 }
 
 static async Task<int> CmdSyncAsync(MultiAdSyncCoordinator coordinator)
@@ -328,7 +374,7 @@ static async Task<int> CmdSyncAsync(MultiAdSyncCoordinator coordinator)
     var report = await coordinator.SyncAllAsync();
     PrintSyncReport(report);
     await IpcClient.SendAgentRequestAsync(new AgentRequest { Command = AgentCommand.TriggerSync });
-    return 0;
+    return IsReportHealthy(report) ? 0 : 1;
 }
 
 static int CmdTickets(LsaKerberosManager lsa)
@@ -377,9 +423,10 @@ static async Task<int> CmdStatusAsync(DpapiVault vault)
     return 0;
 }
 
-static int CmdPurge(MultiAdSyncCoordinator coordinator)
+static async Task<int> CmdPurgeAsync(MultiAdSyncCoordinator coordinator)
 {
     coordinator.PurgeAllSessionCredentials();
+    await IpcClient.SendAgentRequestAsync(new AgentRequest { Command = AgentCommand.PurgeSessionCredentials });
     Console.WriteLine(AppLanguage.L(
         "Alle verwalteten LSA-Extra-Credentials, Realm-Tickets & CredMan-Einträge wurden entfernt.",
         "All managed LSA extra credentials, realm tickets & CredMan entries were purged."));
@@ -494,7 +541,13 @@ static async Task<int> CmdLockscreenAsync(string[] args)
 
         case "install":
         {
-            var opts = ParseOptions(args[1..]);
+            var (opts, _, parseErr) = ParseOptionsStrict(args[1..], ["--dll", "--agent"], []);
+            if (parseErr is not null)
+            {
+                Console.Error.WriteLine(parseErr);
+                return 1;
+            }
+
             var dllPath = opts.GetValueOrDefault("--dll")
                 ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.CredentialProvider", "bin", "x64", "Release", "MultiAdAuth.CredentialProvider.dll"));
             if (!File.Exists(dllPath))
@@ -511,12 +564,18 @@ static async Task<int> CmdLockscreenAsync(string[] args)
             }
 
             var agentExe = opts.GetValueOrDefault("--agent")
-                ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.Agent", "bin", "Debug", "net10.0-windows", "MultiAdAuth.Agent.exe"));
+                ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.Agent", "bin", "Release", "net10.0-windows", "MultiAdAuth.Agent.exe"));
+            if (!File.Exists(agentExe))
+            {
+                var debugAgent = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.Agent", "bin", "Debug", "net10.0-windows", "MultiAdAuth.Agent.exe"));
+                if (File.Exists(debugAgent))
+                    agentExe = debugAgent;
+            }
             if (File.Exists(agentExe))
             {
                 using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
                 using var runKey = hklm.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", writable: true);
-                runKey.SetValue("MultiAdAuthAgent", $"\"{agentExe}\"");
+                runKey?.SetValue("MultiAdAuthAgent", $"\"{agentExe}\"");
             }
 
             Console.WriteLine(AppLanguage.L(
@@ -527,7 +586,13 @@ static async Task<int> CmdLockscreenAsync(string[] args)
 
         case "uninstall":
         {
-            var opts = ParseOptions(args[1..]);
+            var (opts, _, parseErr) = ParseOptionsStrict(args[1..], ["--dll"], []);
+            if (parseErr is not null)
+            {
+                Console.Error.WriteLine(parseErr);
+                return 1;
+            }
+
             var dllPath = opts.GetValueOrDefault("--dll")
                 ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MultiAdAuth.CredentialProvider", "bin", "x64", "Release", "MultiAdAuth.CredentialProvider.dll"));
             if (File.Exists(dllPath))
@@ -579,18 +644,44 @@ static void PrintSyncReport(SyncReport report)
     }
 }
 
-static Dictionary<string, string> ParseOptions(string[] args)
+static bool IsReportHealthy(SyncReport report)
+    => report.ServicePolicySynced && report.Profiles.All(p => p.OverallSuccess);
+
+static (Dictionary<string, string> Values, HashSet<string> Switches, string? Error) ParseOptionsStrict(
+    string[] args,
+    IEnumerable<string> valueOptions,
+    IEnumerable<string> switchOptions)
 {
-    var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-    for (int i = 0; i < args.Length - 1; i++)
+    var valSet = new HashSet<string>(valueOptions, StringComparer.OrdinalIgnoreCase);
+    var swSet = new HashSet<string>(switchOptions, StringComparer.OrdinalIgnoreCase);
+    var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    var switches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    for (int i = 0; i < args.Length; i++)
     {
-        if (args[i].StartsWith("--", StringComparison.Ordinal) && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+        var token = args[i];
+        if (!token.StartsWith("--", StringComparison.Ordinal))
+            return (values, switches, $"Unexpected positional argument '{token}'.");
+
+        if (swSet.Contains(token))
         {
-            dict[args[i]] = args[i + 1];
-            i++;
+            switches.Add(token);
+            continue;
         }
+
+        if (valSet.Contains(token))
+        {
+            if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                return (values, switches, $"Missing value for option '{token}'.");
+
+            values[token] = args[++i];
+            continue;
+        }
+
+        return (values, switches, $"Unknown option '{token}'.");
     }
-    return dict;
+
+    return (values, switches, null);
 }
 
 static List<string> SplitCsv(string raw)
@@ -600,25 +691,35 @@ static List<string> SplitCsv(string raw)
 
 static string ReadPasswordMasked()
 {
+    if (Console.IsInputRedirected)
+        return Console.In.ReadLine() ?? string.Empty;
+
     var sb = new StringBuilder();
-    while (true)
+    try
     {
-        var key = Console.ReadKey(intercept: true);
-        if (key.Key == ConsoleKey.Enter)
-            break;
-        if (key.Key == ConsoleKey.Backspace)
+        while (true)
         {
-            if (sb.Length > 0)
+            var key = Console.ReadKey(intercept: true);
+            if (key.Key == ConsoleKey.Enter)
+                break;
+            if (key.Key == ConsoleKey.Backspace)
             {
-                sb.Remove(sb.Length - 1, 1);
-                Console.Write("\b \b");
+                if (sb.Length > 0)
+                {
+                    sb.Remove(sb.Length - 1, 1);
+                    Console.Write("\b \b");
+                }
+            }
+            else if (!char.IsControl(key.KeyChar))
+            {
+                sb.Append(key.KeyChar);
+                Console.Write('*');
             }
         }
-        else if (!char.IsControl(key.KeyChar))
-        {
-            sb.Append(key.KeyChar);
-            Console.Write('*');
-        }
+        return sb.ToString();
     }
-    return sb.ToString();
+    finally
+    {
+        sb.Clear();
+    }
 }

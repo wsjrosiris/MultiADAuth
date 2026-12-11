@@ -50,6 +50,8 @@ public sealed partial class KerberosRegistryConfigurator
             }
             else
             {
+                if (string.IsNullOrWhiteSpace(existing.DnsDomain) && !string.IsNullOrWhiteSpace(cfg.DnsDomain))
+                    existing.DnsDomain = cfg.DnsDomain;
                 existing.HostPatterns.AddRange(cfg.HostPatterns);
                 existing.KdcAddresses.AddRange(cfg.KdcAddresses);
                 if (string.IsNullOrWhiteSpace(existing.KdcProxyUrl))
@@ -92,7 +94,7 @@ public sealed partial class KerberosRegistryConfigurator
                 $@"{StateBase}\Realms\{realm}",
                 "KdcNames",
                 cleanKdcs,
-                deleteSubKeyIfEmpty: false);
+                deleteSubKeyIfEmpty: true);
 
             if (!string.IsNullOrWhiteSpace(cfg.KdcProxyUrl))
             {
@@ -102,7 +104,7 @@ public sealed partial class KerberosRegistryConfigurator
                     $@"{StateBase}\Realms\{realm}",
                     "KdcProxyServer",
                     [cfg.KdcProxyUrl.Trim()],
-                    deleteSubKeyIfEmpty: false);
+                    deleteSubKeyIfEmpty: true);
             }
             else
             {
@@ -112,7 +114,7 @@ public sealed partial class KerberosRegistryConfigurator
                     $@"{StateBase}\Realms\{realm}",
                     "KdcProxyServer",
                     [],
-                    deleteSubKeyIfEmpty: false);
+                    deleteSubKeyIfEmpty: true);
             }
         }
 
@@ -159,7 +161,7 @@ public sealed partial class KerberosRegistryConfigurator
             $@"{StateBase}\Realms\{realm}",
             "KdcNames",
             [],
-            deleteSubKeyIfEmpty: false);
+            deleteSubKeyIfEmpty: true);
 
         MergeMultiStringWithState(
             $@"{DomainsBase}\{realm}",
@@ -167,7 +169,7 @@ public sealed partial class KerberosRegistryConfigurator
             $@"{StateBase}\Realms\{realm}",
             "KdcProxyServer",
             [],
-            deleteSubKeyIfEmpty: false);
+            deleteSubKeyIfEmpty: true);
 
         _registry.DeleteSubKeyTree($@"{StateBase}\Realms\{realm}");
     }
@@ -202,7 +204,7 @@ public sealed partial class KerberosRegistryConfigurator
         if (merged.Count == 0)
         {
             _registry.DeleteValue(targetKeyPath, targetValueName);
-            if (deleteSubKeyIfEmpty)
+            if (deleteSubKeyIfEmpty && _registry.IsSubKeyEmpty(targetKeyPath))
                 _registry.DeleteSubKeyTree(targetKeyPath);
         }
         else

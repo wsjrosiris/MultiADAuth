@@ -31,7 +31,8 @@ public sealed record MachineJoinInfo(MachineJoinKind Kind, string Name)
 
     public static MachineJoinInfo Detect()
     {
-        var status = NetGetJoinInformation(null, out var namePtr, out var joinStatus);
+        IntPtr namePtr = IntPtr.Zero;
+        var status = NetGetJoinInformation(null, out namePtr, out var joinStatus);
         try
         {
             if (status != 0)
@@ -49,7 +50,7 @@ public sealed record MachineJoinInfo(MachineJoinKind Kind, string Name)
         }
         finally
         {
-            if (namePtr != IntPtr.Zero)
+            if (status == 0 && namePtr != IntPtr.Zero)
                 NetApiBufferFree(namePtr);
         }
     }

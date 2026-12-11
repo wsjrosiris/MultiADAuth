@@ -1,11 +1,16 @@
 #include "MultiAdProvider.h"
 #include "ServiceIpcClient.h"
 
-CMultiAdProvider::CMultiAdProvider() = default;
+CMultiAdProvider::CMultiAdProvider()
+{
+    DllAddRef();
+    _isGerman = ServiceIpcClient::IsGermanLanguage();
+}
 
 CMultiAdProvider::~CMultiAdProvider()
 {
     ReleaseCredential();
+    DllRelease();
 }
 
 void CMultiAdProvider::ReleaseCredential()
@@ -51,6 +56,7 @@ HRESULT CMultiAdProvider::SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cp
         return E_NOTIMPL;
 
     _cpus = cpus;
+    _isGerman = ServiceIpcClient::IsGermanLanguage();
     ReleaseCredential();
 
     bool enabled = true;
@@ -113,8 +119,7 @@ HRESULT CMultiAdProvider::GetFieldDescriptorAt(DWORD dwIndex, CREDENTIAL_PROVIDE
     pDesc->cpft = s_rgCredProvFieldDescriptors[dwIndex].cpft;
     pDesc->guidFieldType = s_rgCredProvFieldDescriptors[dwIndex].guidFieldType;
 
-    bool isGerman = ServiceIpcClient::IsGermanLanguage();
-    HRESULT hr = DupCoTaskString(GetLocalizedFieldLabel(dwIndex, isGerman), &pDesc->pszLabel);
+    HRESULT hr = DupCoTaskString(GetLocalizedFieldLabel(dwIndex, _isGerman), &pDesc->pszLabel);
     if (FAILED(hr))
     {
         CoTaskMemFree(pDesc);

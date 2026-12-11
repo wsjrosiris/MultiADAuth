@@ -114,15 +114,90 @@ public sealed class LockscreenAuthTests
         Assert.NotNull(ok.LockscreenAuthResult);
         Assert.Equal("max@corp-b.local", ok.LockscreenAuthResult.VerifiedUpn);
 
-        // Shadow user claims SSO handoff after desktop logon
+        // Shadow user claims SSO handoff after desktop logon (matching SID)
         var claim = await orchestrator.HandleRequestAsync(
             new ServiceRequest { Command = ServiceCommand.ClaimLogonHandoff },
             $@"WORKSTATION\{ok.LockscreenAuthResult.LocalUsername}",
-            callerIsPrivileged: false);
+            callerIsPrivileged: false,
+            callerSid: ok.LockscreenAuthResult.LocalUserSid);
 
         Assert.True(claim.Success);
         Assert.NotNull(claim.HandoffPayload);
         Assert.Equal("AdPassword!", claim.HandoffPayload.AdPassword);
         Assert.Equal("CORP-B.LOCAL", claim.HandoffPayload.Profile.Realm);
+    }
+
+    [Fact]
+    public void LogonHandoffStore_SidScopedPreventsCrossAccountClaim()
+    {
+        var store = new LogonHandoffStore();
+        var profile = new AdProfile { Upn = "alice@corp-b.local", Realm = "CORP-B.LOCAL", DnsDomain = "corp-b.local" };
+
+        store.Store("alice", profile, "SecretAdPw!", localUserSid: "S-1-5-21-100-200-1001");
+
+        // Another account with same SAM username but different SID cannot claim
+        Assert.Null(store.Claim(@"OTHERDOM\alice", callerSid: "S-1-5-21-100-200-1002"));
+
+        // Exact matching SID succeeds once
+        var claimed = store.Claim(@"WORKSTATION\alice", callerSid: "S-1-5-21-100-200-1001");
+        Assert.NotNull(claimed);
+        Assert.Equal("SecretAdPw!", claimed.AdPassword);
+        Assert.Null(store.Claim(@"WORKSTATION\alice", callerSid: "S-1-5-21-100-200-1001"));
+    }
+
+    [Fact]
+    public async Task PrivilegedCommands_AndFailedAuth_AreEnforced()
+    {
+        var reg = new ServiceConfiguratorsTests.InMemoryRegistryStore();
+        var handoff = new LogonHandoffStore();
+        var orchestrator = new SystemPolicyOrchestrator(
+            new KerberosRegistryConfigurator(reg),
+            new BrowserPolicyConfigurator(reg),
+            new NrptConfigurator(reg, () => { }),
+            new WorkgroupProtocolConfigurator(reg),
+            new LockscreenRegistryConfigurator(reg),
+            new FakeAdAuthenticator(succeed: false),
+            new FakeLocalProvisioner(),
+            handoff);
+
+        var setDomDenied = await orchestrator.HandleRequestAsync(
+            new ServiceRequest { Command = ServiceCommand.SetLockscreenDomains, LockscreenDomains = ["corp-b.local"] },
+            callerIdentity: @"WORKSTATION\normaluser",
+            callerIsPrivileged: false);
+        Assert.False(setDomDenied.Success);
+
+        var removeDenied = await orchestrator.HandleRequestAsync(
+            new ServiceRequest { Command = ServiceCommand.RemoveRealm, RealmToRemove = "CORP-B.LOCAL" },
+            callerIdentity: @"WORKSTATION\normaluser",
+            callerIsPrivileged: false);
+        Assert.False(removeDenied.Success);
+
+        var failedAuth = await orchestrator.HandleRequestAsync(
+            new ServiceRequest
+            {
+                Command = ServiceCommand.AuthenticateForLogon,
+                LockscreenAuth = new LockscreenAuthRequest { Domain = "corp-b.local", Username = "max", Password = "Wrong" }
+            },
+            callerIdentity: @"NT AUTHORITY\SYSTEM",
+            callerIsPrivileged: true);
+        Assert.False(failedAuth.Success);
+        Assert.Null(handoff.Claim("ma_max_anything"));
+    }
+
+    [Fact]
+    public async Task LdapAdAuthenticator_BlocksMismatchedOrUnlistedDomains()
+    {
+        var reg = new ServiceConfiguratorsTests.InMemoryRegistryStore();
+        reg.SetString(@"SOFTWARE\MultiAdAuth\Lockscreen", "Language", "en");
+        reg.SetMultiString(@"SOFTWARE\MultiAdAuth\Lockscreen", "Domains", ["corp-b.local"]);
+        var authenticator = new LdapAdAuthenticator(new AdDiscoveryService(), reg);
+
+        var mismatch = await authenticator.AuthenticateAsync("corp-b.local", "attacker@evil.example", "pw");
+        Assert.False(mismatch.Success);
+        Assert.Contains("does not match", mismatch.Message, StringComparison.OrdinalIgnoreCase);
+
+        var unlisted = await authenticator.AuthenticateAsync("evil.example", "attacker", "pw");
+        Assert.False(unlisted.Success);
+        Assert.Contains("not allowed", unlisted.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -87,12 +87,15 @@ public sealed class CredentialManagerSync
                 continue;
 
             var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
+            if (string.IsNullOrEmpty(p) || p == "*")
+                continue;
+
             if (p.StartsWith('.'))
                 p = "*" + p;
 
             targets.Add(p);
-            // Windows CredWriteW only accepts exact hostnames for TERMSRV/<host> (wildcards like TERMSRV/*.domain fail with ERROR_INVALID_PARAMETER)
-            if (!p.StartsWith('*'))
+            // Windows CredWriteW only accepts exact hostnames for TERMSRV/<host> (wildcards/ports/paths fail with ERROR_INVALID_PARAMETER)
+            if (!p.Contains('*') && !p.Contains(':') && !p.Contains('/') && !p.Contains('\\'))
             {
                 targets.Add($"TERMSRV/{p}");
             }
@@ -111,15 +114,27 @@ public sealed class CredentialManagerSync
     private static void WriteDomainPasswordCredential(string targetName, string userName, string password, string comment)
     {
         var passBytes = Encoding.Unicode.GetBytes(password);
-        var pTarget = Marshal.StringToHGlobalUni(targetName);
-        var pUser = Marshal.StringToHGlobalUni(userName);
-        var pComment = Marshal.StringToHGlobalUni(comment);
-        var pBlob = passBytes.Length > 0 ? Marshal.AllocHGlobal(passBytes.Length) : IntPtr.Zero;
+        if (passBytes.Length > 512)
+        {
+            Array.Clear(passBytes);
+            throw new ArgumentException("Password exceeds Windows Credential Manager 512-byte limit.", nameof(password));
+        }
+
+        IntPtr pTarget = IntPtr.Zero;
+        IntPtr pUser = IntPtr.Zero;
+        IntPtr pComment = IntPtr.Zero;
+        IntPtr pBlob = IntPtr.Zero;
 
         try
         {
-            if (pBlob != IntPtr.Zero)
+            pTarget = Marshal.StringToHGlobalUni(targetName);
+            pUser = Marshal.StringToHGlobalUni(userName);
+            pComment = Marshal.StringToHGlobalUni(comment);
+            if (passBytes.Length > 0)
+            {
+                pBlob = Marshal.AllocHGlobal(passBytes.Length);
                 Marshal.Copy(passBytes, 0, pBlob, passBytes.Length);
+            }
 
             var cred = new CredManInterop.CREDENTIALW
             {
@@ -151,9 +166,9 @@ public sealed class CredentialManagerSync
                 Marshal.FreeHGlobal(pBlob);
             }
             Array.Clear(passBytes);
-            Marshal.FreeHGlobal(pTarget);
-            Marshal.FreeHGlobal(pUser);
-            Marshal.FreeHGlobal(pComment);
+            if (pTarget != IntPtr.Zero) Marshal.FreeHGlobal(pTarget);
+            if (pUser != IntPtr.Zero) Marshal.FreeHGlobal(pUser);
+            if (pComment != IntPtr.Zero) Marshal.FreeHGlobal(pComment);
         }
     }
 

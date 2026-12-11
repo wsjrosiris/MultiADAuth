@@ -42,12 +42,16 @@ public sealed class WorkgroupProtocolConfigurator
                 continue;
 
             if (!string.IsNullOrWhiteSpace(cfg.DnsDomain))
-                desired.Add(cfg.DnsDomain.Trim().TrimStart('*', '.').TrimEnd('.').ToLowerInvariant());
+            {
+                var cleanDomain = NormalizeSafeDomainToken(cfg.DnsDomain);
+                if (cleanDomain is not null)
+                    desired.Add(cleanDomain);
+            }
 
             foreach (var raw in cfg.HostPatterns)
             {
-                var clean = raw.Trim().TrimStart('*', '.').TrimEnd('.').ToLowerInvariant();
-                if (!string.IsNullOrEmpty(clean) && !clean.Contains('*') && !clean.Contains('\\'))
+                var clean = NormalizeSafeDomainToken(raw);
+                if (clean is not null)
                     desired.Add(clean);
             }
         }
@@ -60,8 +64,10 @@ public sealed class WorkgroupProtocolConfigurator
         {
             if (!desired.Contains(oldDomain))
             {
-                _registry.DeleteValue($@"{ZoneMapDomainsBase}\{oldDomain}", "*");
-                _registry.DeleteSubKeyTree($@"{ZoneMapDomainsBase}\{oldDomain}");
+                var oldKey = $@"{ZoneMapDomainsBase}\{oldDomain}";
+                _registry.DeleteValue(oldKey, "*");
+                if (_registry.IsSubKeyEmpty(oldKey))
+                    _registry.DeleteSubKeyTree(oldKey);
             }
         }
 
@@ -91,15 +97,17 @@ public sealed class WorkgroupProtocolConfigurator
 
             foreach (var raw in cfg.HostPatterns)
             {
-                var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
-                if (p.StartsWith('.'))
-                    p = "*" + p;
-                if (!string.IsNullOrEmpty(p))
+                var p = NormalizeWildcardHostPattern(raw);
+                if (p is not null && p != "*")
                     desired.Add(p);
             }
 
             if (!string.IsNullOrWhiteSpace(cfg.DnsDomain))
-                desired.Add("*." + cfg.DnsDomain.Trim().TrimEnd('.').ToLowerInvariant());
+            {
+                var d = NormalizeSafeDomainToken(cfg.DnsDomain);
+                if (d is not null)
+                    desired.Add("*." + d);
+            }
         }
 
         var prevManaged = new HashSet<string>(
@@ -107,9 +115,9 @@ public sealed class WorkgroupProtocolConfigurator
             StringComparer.OrdinalIgnoreCase);
 
         var currentRaw = _registry.GetString(WsManClientPath, "trusted_hosts") ?? string.Empty;
-        if (currentRaw.Trim() == "*")
+        if (currentRaw.Trim() == "*" && !prevManaged.Contains("*"))
         {
-            // Keep existing wildcard-all policy untouched
+            // Keep pre-existing admin wildcard-all policy untouched
             _registry.SetMultiString(StatePath, "ManagedWinRmTrustedHosts", []);
             return ["*"];
         }
@@ -144,15 +152,17 @@ public sealed class WorkgroupProtocolConfigurator
 
             foreach (var raw in cfg.HostPatterns)
             {
-                var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
-                if (p.StartsWith('.'))
-                    p = "*" + p;
-                if (!string.IsNullOrEmpty(p))
+                var p = NormalizeWildcardHostPattern(raw);
+                if (p is not null && p != "*")
                     desiredSpns.Add($"TERMSRV/{p}");
             }
 
             if (!string.IsNullOrWhiteSpace(cfg.DnsDomain))
-                desiredSpns.Add($"TERMSRV/*.{cfg.DnsDomain.Trim().TrimEnd('.').ToLowerInvariant()}");
+            {
+                var d = NormalizeSafeDomainToken(cfg.DnsDomain);
+                if (d is not null)
+                    desiredSpns.Add($"TERMSRV/*.{d}");
+            }
         }
 
         var prevManaged = new HashSet<string>(
@@ -169,18 +179,14 @@ public sealed class WorkgroupProtocolConfigurator
     private void SyncCredSspList(string policyName, HashSet<string> prevManaged, IReadOnlyList<string> desired)
     {
         var subKey = $@"{CredDelegationBase}\{policyName}";
-        // Preserve any non-managed entries if present
+        // Enumerate all value names cleanly (handles non-contiguous numbering)
         var preserved = new List<string>();
-        var idx = 1;
-        while (true)
+        foreach (var valueName in _registry.GetValueNames(subKey).OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
         {
-            var val = _registry.GetString(subKey, idx.ToString());
-            if (val is null)
-                break;
-            if (!prevManaged.Contains(val))
+            var val = _registry.GetString(subKey, valueName);
+            if (!string.IsNullOrWhiteSpace(val) && !prevManaged.Contains(val))
                 preserved.Add(val);
-            _registry.DeleteValue(subKey, idx.ToString());
-            idx++;
+            _registry.DeleteValue(subKey, valueName);
         }
 
         var combined = preserved
@@ -190,7 +196,8 @@ public sealed class WorkgroupProtocolConfigurator
 
         if (combined.Count == 0)
         {
-            _registry.DeleteSubKeyTree(subKey);
+            if (_registry.IsSubKeyEmpty(subKey))
+                _registry.DeleteSubKeyTree(subKey);
             if (prevManaged.Count > 0)
                 _registry.DeleteValue(CredDelegationBase, policyName);
             return;
@@ -201,5 +208,30 @@ public sealed class WorkgroupProtocolConfigurator
         {
             _registry.SetString(subKey, (i + 1).ToString(), combined[i]);
         }
+    }
+
+    private static string? NormalizeSafeDomainToken(string raw)
+    {
+        var clean = raw.Trim().TrimStart('*', '.').TrimEnd('.').ToLowerInvariant();
+        if (string.IsNullOrEmpty(clean) || clean.Contains('*') || clean.Contains('\\') ||
+            clean.Contains('/') || clean.Contains("..", StringComparison.Ordinal) ||
+            clean.Contains(',') || clean.Any(char.IsWhiteSpace))
+        {
+            return null;
+        }
+        return clean;
+    }
+
+    private static string? NormalizeWildcardHostPattern(string raw)
+    {
+        var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
+        if (p.StartsWith('.'))
+            p = "*" + p;
+        if (string.IsNullOrEmpty(p) || p == "*" || p.Contains('\\') || p.Contains('/') ||
+            p.Contains(',') || p.Contains("..", StringComparison.Ordinal) || p.Any(char.IsWhiteSpace))
+        {
+            return null;
+        }
+        return p;
     }
 }

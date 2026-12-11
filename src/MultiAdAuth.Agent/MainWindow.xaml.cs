@@ -11,17 +11,20 @@ namespace MultiAdAuth.Agent;
 
 public partial class MainWindow : Window
 {
-    private const string CredentialProviderRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{7A3E5D12-8C91-4E2A-9B44-1C6F8A3D9E02}";
+    private const string CredentialProviderClsid = "{8F4B3B21-6E9A-4D7F-9B12-7A4C8E51A901}";
+    private const string CredentialProviderRegKey = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{CredentialProviderClsid}";
     private const string LockscreenRegKey = @"SOFTWARE\MultiAdAuth\Lockscreen";
 
     private readonly DpapiVault _vault;
     private readonly LsaKerberosManager _lsaManager;
     private readonly Func<Task<SyncReport>> _syncCallback;
+    private readonly Func<Guid, Task<(bool Removed, string Message, SyncReport? UpdatedReport)>> _removeCallback;
     private readonly Action _purgeCallback;
     private readonly Action<AppLanguageKind> _onLanguageChanged;
     private readonly AgentPreviewData? _previewData;
 
     private SyncReport? _lastReport;
+    private ServiceStatusInfo? _liveServiceStatus;
     private List<KerberosTicketInfo> _cachedTickets = [];
     private bool _suppressLangEvent;
 
@@ -34,6 +37,7 @@ public partial class MainWindow : Window
         DpapiVault vault,
         LsaKerberosManager lsaManager,
         Func<Task<SyncReport>> syncCallback,
+        Func<Guid, Task<(bool Removed, string Message, SyncReport? UpdatedReport)>> removeCallback,
         Action purgeCallback,
         Action<AppLanguageKind> onLanguageChanged,
         SyncReport? initialReport,
@@ -43,16 +47,21 @@ public partial class MainWindow : Window
         _vault = vault;
         _lsaManager = lsaManager;
         _syncCallback = syncCallback;
+        _removeCallback = removeCallback;
         _purgeCallback = purgeCallback;
         _onLanguageChanged = onLanguageChanged;
         _previewData = previewData;
         _lastReport = previewData?.Report ?? initialReport;
 
         _imgLogo.Source = AppIconHelper.GetAppImageSource();
+        UpdateThemeIcon();
 
         ApplyLanguage();
         RefreshTickets();
-        RefreshDiagnostics();
+        RenderDiagnostics();
+
+        if (_previewData is null)
+            Loaded += async (_, _) => await RefreshLiveServiceStatusAsync();
     }
 
     public void SelectTab(string tabName)
@@ -81,7 +90,7 @@ public partial class MainWindow : Window
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.Invoke(ApplyLanguage);
+            Dispatcher.BeginInvoke(ApplyLanguage);
             return;
         }
 
@@ -148,7 +157,7 @@ public partial class MainWindow : Window
 
         RefreshProfilesView();
         RenderTicketRows();
-        RefreshDiagnostics();
+        RenderDiagnostics();
 
         if (!string.IsNullOrWhiteSpace(_txtTestResource.Text))
             EvaluateRouting(_txtTestResource.Text);
@@ -156,15 +165,16 @@ public partial class MainWindow : Window
 
     public void UpdateReport(SyncReport report)
     {
-        _lastReport = report;
         if (!Dispatcher.CheckAccess())
-            Dispatcher.BeginInvoke(() => { RefreshProfilesView(); RefreshTickets(); RefreshDiagnostics(); });
-        else
         {
-            RefreshProfilesView();
-            RefreshTickets();
-            RefreshDiagnostics();
+            Dispatcher.BeginInvoke(() => UpdateReport(report));
+            return;
         }
+
+        _lastReport = report;
+        RefreshProfilesView();
+        RefreshTickets();
+        RenderDiagnostics();
     }
 
     private IReadOnlyList<AdProfile> GetCurrentProfiles()
@@ -182,30 +192,30 @@ public partial class MainWindow : Window
         var serviceOk = report?.ServicePolicySynced == true;
         if (report is null)
         {
-            _pillService.Background = (Brush)FindResource("WarningBgBrush");
-            _dotService.Fill = (Brush)FindResource("WarningDotBrush");
-            _txtServicePill.Foreground = (Brush)FindResource("WarningFgBrush");
+            _pillService.SetResourceReference(Border.BackgroundProperty, "WarningBgBrush");
+            _dotService.SetResourceReference(Shape.FillProperty, "WarningDotBrush");
+            _txtServicePill.SetResourceReference(TextBlock.ForegroundProperty, "WarningFgBrush");
             _txtServicePill.Text = AppLanguage.L("Nicht synchronisiert", "Not synced yet");
             _kpiVal4.Text = AppLanguage.L("Ausstehend", "Pending");
             _kpiSub4.Text = AppLanguage.L("Sync starten", "Run sync");
         }
         else if (serviceOk)
         {
-            _pillService.Background = (Brush)FindResource("SuccessBgBrush");
-            _dotService.Fill = (Brush)FindResource("SuccessDotBrush");
-            _txtServicePill.Foreground = (Brush)FindResource("SuccessFgBrush");
+            _pillService.SetResourceReference(Border.BackgroundProperty, "SuccessBgBrush");
+            _dotService.SetResourceReference(Shape.FillProperty, "SuccessDotBrush");
+            _txtServicePill.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFgBrush");
             _txtServicePill.Text = AppLanguage.L($"Service OK · {report.SyncedAtUtc.LocalDateTime:HH:mm:ss}", $"Service OK · {report.SyncedAtUtc.LocalDateTime:HH:mm:ss}");
             _kpiVal4.Text = "OK";
             _kpiSub4.Text = AppLanguage.L($"Stand {report.SyncedAtUtc.LocalDateTime:HH:mm:ss}", $"Updated {report.SyncedAtUtc.LocalDateTime:HH:mm:ss}");
         }
         else
         {
-            _pillService.Background = (Brush)FindResource("WarningBgBrush");
-            _dotService.Fill = (Brush)FindResource("WarningDotBrush");
-            _txtServicePill.Foreground = (Brush)FindResource("WarningFgBrush");
+            _pillService.SetResourceReference(Border.BackgroundProperty, "WarningBgBrush");
+            _dotService.SetResourceReference(Shape.FillProperty, "WarningDotBrush");
+            _txtServicePill.SetResourceReference(TextBlock.ForegroundProperty, "WarningFgBrush");
             _txtServicePill.Text = AppLanguage.L("Service-Warnung", "Service Warning");
             _kpiVal4.Text = AppLanguage.L("Warnung", "Warning");
-            _kpiSub4.Text = report.ServicePolicyMessage;
+            _kpiSub4.Text = report.ServicePolicyMessage ?? "-";
         }
 
         _kpiVal1.Text = profiles.Count.ToString();
@@ -234,7 +244,8 @@ public partial class MainWindow : Window
         {
             Style = (Style)FindResource("FluentCardStyle"),
             Padding = new Thickness(16, 14, 16, 14),
-            Margin = new Thickness(0, 0, 0, 10)
+            Margin = new Thickness(0, 0, 0, 10),
+            Opacity = profile.Enabled ? 1.0 : 0.72
         };
 
         var root = new Grid();
@@ -244,7 +255,6 @@ public partial class MainWindow : Window
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        // Avatar badge
         var initials = GetInitials(profile.DisplayName, profile.Realm);
         var colorHex = AvatarColors[index % AvatarColors.Length];
         var avatar = new Border
@@ -268,28 +278,33 @@ public partial class MainWindow : Window
         Grid.SetColumn(avatar, 0);
         root.Children.Add(avatar);
 
-        // Profile Details
         var info = new StackPanel();
         var titleRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-        titleRow.Children.Add(new TextBlock
+        var tbTitle = new TextBlock
         {
             Text = profile.DisplayName,
             FontSize = 14.5,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0)
-        });
-
+        };
+        tbTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        titleRow.Children.Add(tbTitle);
         titleRow.Children.Add(CreatePill(profile.Realm, "AccentSoftBrush", "AccentTextBrush"));
+
+        if (!profile.Enabled)
+            titleRow.Children.Add(CreatePill(AppLanguage.L("Deaktiviert", "Disabled"), "WarningBgBrush", "WarningFgBrush"));
+
         info.Children.Add(titleRow);
 
         var upnText = new TextBlock
         {
             Text = $"{profile.Upn}  ·  KDC: {(profile.KdcAddresses.Count > 0 ? string.Join(", ", profile.KdcAddresses) : "DNS SRV")}",
             FontSize = 12.5,
-            Foreground = (Brush)FindResource("TextSecondaryBrush"),
+            TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 6)
         };
+        upnText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         info.Children.Add(upnText);
 
         var chipsRow = new WrapPanel();
@@ -308,7 +323,11 @@ public partial class MainWindow : Window
                 withBorder: true));
         }
 
-        if (sync is not null)
+        if (!profile.Enabled)
+        {
+            chipsRow.Children.Add(CreatePill(AppLanguage.L("Pausiert", "Paused"), "WarningBgBrush", "WarningFgBrush"));
+        }
+        else if (sync is not null)
         {
             chipsRow.Children.Add(CreateStatusPill(
                 sync.LsaKerberosOk ? AppLanguage.L("LSA Kerberos: Aktiv", "LSA Kerberos: Active") : AppLanguage.L("LSA Kerberos: Fehler", "LSA Kerberos: Error"),
@@ -326,12 +345,22 @@ public partial class MainWindow : Window
         Grid.SetColumn(info, 2);
         root.Children.Add(info);
 
-        // Right Actions
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
+
+        var toggleEnabled = new CheckBox
+        {
+            Style = (Style)FindResource("FluentToggleSwitchStyle"),
+            IsChecked = profile.Enabled,
+            ToolTip = AppLanguage.L("Profil aktivieren / pausieren", "Enable / pause profile"),
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        toggleEnabled.Click += async (_, _) => await ToggleProfileEnabledAsync(profile, toggleEnabled.IsChecked == true);
+        actions.Children.Add(toggleEnabled);
 
         var btnTest = new Button
         {
@@ -339,7 +368,7 @@ public partial class MainWindow : Window
             Content = AppLanguage.L("Testen", "Test"),
             Padding = new Thickness(11, 6, 11, 6),
             FontSize = 12,
-            Margin = new Thickness(0, 0, 8, 0)
+            Margin = new Thickness(0, 0, 6, 0)
         };
         btnTest.Click += (_, _) =>
         {
@@ -347,6 +376,17 @@ public partial class MainWindow : Window
             SetTestResourceAndEvaluate(sampleHost);
         };
         actions.Children.Add(btnTest);
+
+        var btnEdit = new Button
+        {
+            Style = (Style)FindResource("SecondaryButtonStyle"),
+            Content = AppLanguage.L("Bearbeiten", "Edit"),
+            Padding = new Thickness(11, 6, 11, 6),
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        btnEdit.Click += async (_, _) => await EditProfileAsync(profile);
+        actions.Children.Add(btnEdit);
 
         var btnRemove = new Button
         {
@@ -365,7 +405,21 @@ public partial class MainWindow : Window
 
     private void RefreshTickets()
     {
-        _cachedTickets = _previewData?.Tickets ?? _lsaManager.QueryTicketCache().ToList();
+        if (_previewData is not null)
+        {
+            _cachedTickets = _previewData.Tickets;
+        }
+        else if (_lsaManager.TryQueryTicketCache(out var tickets, out var err))
+        {
+            _cachedTickets = tickets.ToList();
+        }
+        else
+        {
+            _cachedTickets = [];
+            if (!string.IsNullOrWhiteSpace(err) && IsLoaded)
+                ShowToast(err, isSuccess: false);
+        }
+
         _txtNavTicketCount.Text = _cachedTickets.Count.ToString();
         _kpiVal2.Text = _cachedTickets.Count.ToString();
         var tgtCount = _cachedTickets.Count(t => t.IsTgt);
@@ -393,13 +447,14 @@ public partial class MainWindow : Window
 
         if (items.Count == 0)
         {
-            _panelTicketRows.Children.Add(new TextBlock
+            var tbEmpty = new TextBlock
             {
                 Text = AppLanguage.L("Keine passenden Kerberos-Tickets gefunden.", "No matching Kerberos tickets found."),
-                Foreground = (Brush)FindResource("TextMutedBrush"),
                 Margin = new Thickness(18, 22, 18, 22),
                 FontSize = 12.5
-            });
+            };
+            tbEmpty.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+            _panelTicketRows.Children.Add(tbEmpty);
             return;
         }
 
@@ -408,10 +463,10 @@ public partial class MainWindow : Window
             var t = items[i];
             var rowBorder = new Border
             {
-                BorderBrush = (Brush)FindResource("BorderBrushSubtle"),
                 BorderThickness = new Thickness(0, 0, 0, i == items.Count - 1 ? 0 : 1),
                 Padding = new Thickness(16, 10, 16, 10)
             };
+            rowBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrushSubtle");
 
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) });
@@ -441,45 +496,80 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshDiagnostics()
+    private async Task RefreshLiveServiceStatusAsync()
+    {
+        if (_previewData is not null)
+            return;
+
+        try
+        {
+            var resp = await IpcClient.SendServiceRequestAsync(
+                new ServiceRequest { Command = ServiceCommand.GetStatus },
+                timeoutMs: 1200);
+            if (resp.Success && resp.Status is not null)
+            {
+                _liveServiceStatus = resp.Status;
+                RenderDiagnostics();
+            }
+        }
+        catch
+        {
+            // Keep offline indicator
+        }
+    }
+
+    private void RenderDiagnostics()
     {
         _panelDiagnosticCards.Children.Clear();
         var join = MachineJoinInfo.Detect();
+        var isWorkgroup = _previewData?.IsWorkgroup ?? join.IsWorkgroup;
         var cpInstalled = _previewData?.LockscreenInstalled ?? IsCredentialProviderRegistered();
-        var configuredDomains = ReadLockscreenDomains();
-        var serviceOk = _lastReport?.ServicePolicySynced == true;
+        var configuredDomains = _previewData is not null
+            ? string.Join(", ", _previewData.Profiles.Select(p => p.DnsDomain))
+            : ReadLockscreenDomains();
+        var serviceOk = _previewData is not null
+            ? (_lastReport?.ServicePolicySynced == true)
+            : (_liveServiceStatus is not null || _lastReport?.ServicePolicySynced == true);
+
+        var statusDetail = _liveServiceStatus is { } st
+            ? AppLanguage.L(
+                $"Pipe: \\\\.\\pipe\\{IpcConstants.ServicePipeName}  |  Realms: {st.ManagedRealms.Count}, Browser: {st.ManagedBrowserAllowlistEntries.Count}, NRPT: {st.ManagedNrptRules.Count}",
+                $"Pipe: \\\\.\\pipe\\{IpcConstants.ServicePipeName}  |  Realms: {st.ManagedRealms.Count}, Browser: {st.ManagedBrowserAllowlistEntries.Count}, NRPT: {st.ManagedNrptRules.Count}")
+            : $@"Pipe: \\.\pipe\{IpcConstants.ServicePipeName}  |  HKLM Kerberos HostToRealm & Browser GPO";
 
         _panelDiagnosticCards.Children.Add(BuildDiagnosticCard(
             AppLanguage.L("System-Service (LocalSystem IPC)", "System Service (LocalSystem IPC)"),
             serviceOk,
             _lastReport is null || string.IsNullOrWhiteSpace(_lastReport.ServicePolicyMessage)
-                ? AppLanguage.L("Noch keine Synchronisation durchgeführt.", "No synchronization completed yet.")
+                ? (serviceOk
+                    ? AppLanguage.L("System-Service erreichbar.", "System service is reachable.")
+                    : AppLanguage.L("System-Service nicht synchronisiert oder gestoppt.", "System service not synchronized or stopped."))
                 : _lastReport.ServicePolicyMessage,
-            @"Pipe: \\.\pipe\MultiAdAuth.Service  |  HKLM Kerberos HostToRealm & Browser GPO"));
+            statusDetail));
 
         _panelDiagnosticCards.Children.Add(BuildDiagnosticCard(
             AppLanguage.L("Windows Lockscreen Credential Provider", "Windows Lockscreen Credential Provider"),
             cpInstalled,
             cpInstalled
-                ? AppLanguage.L("Registriert unter LogonUI.exe (CLSID {7A3E5D12-8C91-4E2A-9B44-1C6F8A3D9E02}).", "Registered in LogonUI.exe (CLSID {7A3E5D12-8C91-4E2A-9B44-1C6F8A3D9E02}).")
-                : AppLanguage.L("Nicht registriert. Installation über 'multiad.exe lockscreen install'.", "Not registered. Install via 'multiad.exe lockscreen install'."),
+                ? AppLanguage.L($"Registriert unter LogonUI.exe (CLSID {CredentialProviderClsid}).", $"Registered in LogonUI.exe (CLSID {CredentialProviderClsid}).")
+                : AppLanguage.L("Nicht registriert oder DLL fehlt. Installation über 'multiad.exe lockscreen install'.", "Not registered or DLL missing. Install via 'multiad.exe lockscreen install'."),
             configuredDomains.Length > 0
                 ? AppLanguage.L($"Lockscreen-Domänen: {configuredDomains}", $"Lockscreen domains: {configuredDomains}")
-                : AppLanguage.L("Freie UPN- und Domäneneingabe am Lockscreen aktiv", "Manual domain and UPN entry enabled on lockscreen")));
+                : AppLanguage.L("Keine Domänenliste gesetzt (manuelle Eingabe / Domains konfigurieren)", "No domain list configured (manual input / set domains)")));
 
         _panelDiagnosticCards.Children.Add(BuildDiagnosticCard(
             AppLanguage.L("Maschinen-Status & Workgroup / NRPT Split-DNS", "Machine Join Status & Workgroup / NRPT Split-DNS"),
             true,
             _previewData?.MachineLabel ?? join.DisplayLabel,
-            join.IsWorkgroup
-                ? AppLanguage.L("Workgroup-Modus aktiv: NRPT Split-DNS, Intranet ZoneMap & WinRM TrustedHosts aktiviert.", "Workgroup mode active: NRPT Split-DNS, Intranet ZoneMap & WinRM TrustedHosts enabled.")
-                : AppLanguage.L("Domain-Joined-Modus: Direkte Kerberos-Referrals + HostToRealm für fremde Forests aktiv.", "Domain-joined mode: HostToRealm + KdcNames overrides active for untrusted forests.")));
+            isWorkgroup
+                ? AppLanguage.L("Workgroup-Modus: NRPT Split-DNS, Intranet ZoneMap & WinRM TrustedHosts bei aktiven Profilen.", "Workgroup mode: NRPT Split-DNS, Intranet ZoneMap & WinRM TrustedHosts applied for active profiles.")
+                : AppLanguage.L("Domain-Joined-Modus: Direkte Kerberos-Referrals + HostToRealm für fremde Forests.", "Domain-joined mode: HostToRealm + KdcNames overrides active for untrusted forests.")));
 
         _panelDiagnosticCards.Children.Add(BuildDiagnosticCard(
             AppLanguage.L("Benutzer-Tresor & LSA Security", "User Credential Vault & LSA Security"),
             true,
             AppLanguage.L("Zugangsdaten werden pro Benutzer mit Windows DPAPI (CurrentUser) verschlüsselt.", "Credentials are encrypted per user via Windows DPAPI (CurrentUser)."),
-            $@"Vault: {System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MultiAdAuth", "vault.json")}  |  Credential Guard compatible"));
+            $"Vault: {_vault.VaultFilePath}  |  Credential Guard compatible"));
     }
 
     private Border BuildDiagnosticCard(string title, bool healthy, string status, string detail)
@@ -496,14 +586,23 @@ public partial class MainWindow : Window
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        top.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold });
+        var tbTitle = new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold };
+        tbTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        top.Children.Add(tbTitle);
+
         var badge = CreateStatusPill(healthy ? "OK" : AppLanguage.L("Hinweis", "Info"), healthy);
         Grid.SetColumn(badge, 1);
         top.Children.Add(badge);
 
+        var tbStatus = new TextBlock { Text = status, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 4), TextWrapping = TextWrapping.Wrap };
+        tbStatus.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
+        var tbDetail = new TextBlock { Text = detail, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        tbDetail.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+
         stack.Children.Add(top);
-        stack.Children.Add(new TextBlock { Text = status, FontSize = 12.5, Foreground = (Brush)FindResource("TextSecondaryBrush"), Margin = new Thickness(0, 0, 0, 4), TextWrapping = TextWrapping.Wrap });
-        stack.Children.Add(new TextBlock { Text = detail, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), TextWrapping = TextWrapping.Wrap });
+        stack.Children.Add(tbStatus);
+        stack.Children.Add(tbDetail);
 
         card.Child = stack;
         return card;
@@ -516,33 +615,39 @@ public partial class MainWindow : Window
             Text = text,
             FontSize = 12,
             FontWeight = isSemiBold ? FontWeights.SemiBold : FontWeights.Normal,
-            Foreground = (Brush)FindResource(isSemiBold ? "TextPrimaryBrush" : "TextSecondaryBrush"),
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 0, 8, 0)
         };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, isSemiBold ? "TextPrimaryBrush" : "TextSecondaryBrush");
         Grid.SetColumn(tb, column);
         return tb;
     }
 
     private Border CreatePill(string text, string bgKey, string fgKey, bool withBorder = false)
     {
-        return new Border
+        var border = new Border
         {
-            Background = (Brush)FindResource(bgKey),
-            BorderBrush = withBorder ? (Brush)FindResource("BorderBrushSubtle") : Brushes.Transparent,
             BorderThickness = new Thickness(withBorder ? 1 : 0),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(8, 3, 8, 3),
-            Margin = new Thickness(0, 2, 6, 2),
-            Child = new TextBlock
-            {
-                Text = text,
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource(fgKey)
-            }
+            Margin = new Thickness(0, 2, 6, 2)
         };
+        border.SetResourceReference(Border.BackgroundProperty, bgKey);
+        if (withBorder)
+            border.SetResourceReference(Border.BorderBrushProperty, "BorderBrushSubtle");
+        else
+            border.BorderBrush = Brushes.Transparent;
+
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold
+        };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        border.Child = tb;
+        return border;
     }
 
     private Border CreateStatusPill(string text, bool ok)
@@ -552,30 +657,34 @@ public partial class MainWindow : Window
         var dotKey = ok ? "SuccessDotBrush" : "WarningDotBrush";
 
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        sp.Children.Add(new Ellipse
+        var dot = new Ellipse
         {
             Width = 6,
             Height = 6,
-            Fill = (Brush)FindResource(dotKey),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0)
-        });
-        sp.Children.Add(new TextBlock
+        };
+        dot.SetResourceReference(Shape.FillProperty, dotKey);
+        sp.Children.Add(dot);
+
+        var tb = new TextBlock
         {
             Text = text,
             FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)FindResource(fgKey)
-        });
+            FontWeight = FontWeights.SemiBold
+        };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        sp.Children.Add(tb);
 
-        return new Border
+        var border = new Border
         {
-            Background = (Brush)FindResource(bgKey),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(8, 3, 8, 3),
             Margin = new Thickness(0, 2, 6, 2),
             Child = sp
         };
+        border.SetResourceReference(Border.BackgroundProperty, bgKey);
+        return border;
     }
 
     private void EvaluateRouting(string input)
@@ -591,18 +700,18 @@ public partial class MainWindow : Window
         var match = RoutingMatcher.ResolveBestMatch(trimmed, GetCurrentProfiles());
         if (match is null)
         {
-            _routingResultBanner.Background = (Brush)FindResource("SubtleSurfaceBrush");
-            _routingDot.Fill = (Brush)FindResource("TextMutedBrush");
-            _txtRoutingResult.Foreground = (Brush)FindResource("TextSecondaryBrush");
+            _routingResultBanner.SetResourceReference(Border.BackgroundProperty, "SubtleSurfaceBrush");
+            _routingDot.SetResourceReference(Shape.FillProperty, "TextMutedBrush");
+            _txtRoutingResult.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             _txtRoutingResult.Text = AppLanguage.L(
                 "Kein passendes Fremd-AD-Profil → Standard-Domäne / Windows-Standardanmeldung wird genutzt.",
                 "No matching external AD profile → Windows default domain credentials will be used.");
         }
         else
         {
-            _routingResultBanner.Background = (Brush)FindResource("SuccessBgBrush");
-            _routingDot.Fill = (Brush)FindResource("SuccessDotBrush");
-            _txtRoutingResult.Foreground = (Brush)FindResource("SuccessFgBrush");
+            _routingResultBanner.SetResourceReference(Border.BackgroundProperty, "SuccessBgBrush");
+            _routingDot.SetResourceReference(Shape.FillProperty, "SuccessDotBrush");
+            _txtRoutingResult.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFgBrush");
             _txtRoutingResult.Text = AppLanguage.L(
                 $"Treffer: {match.Profile.Upn}  ·  Realm {match.Profile.Realm}  ·  Pattern '{match.MatchedPattern}'  ·  SSO aktiv",
                 $"Matched: {match.Profile.Upn}  ·  Realm {match.Profile.Realm}  ·  Pattern '{match.MatchedPattern}'  ·  SSO Active");
@@ -611,11 +720,49 @@ public partial class MainWindow : Window
 
     private void ShowToast(string message, bool isSuccess = true)
     {
-        _toastBanner.Background = (Brush)FindResource(isSuccess ? "SuccessBgBrush" : "WarningBgBrush");
-        _toastBanner.BorderBrush = (Brush)FindResource(isSuccess ? "SuccessDotBrush" : "WarningDotBrush");
-        _txtToast.Foreground = (Brush)FindResource(isSuccess ? "SuccessFgBrush" : "WarningFgBrush");
+        _toastBanner.SetResourceReference(Border.BackgroundProperty, isSuccess ? "SuccessBgBrush" : "WarningBgBrush");
+        _toastBanner.SetResourceReference(Border.BorderBrushProperty, isSuccess ? "SuccessDotBrush" : "WarningDotBrush");
+        _txtToast.SetResourceReference(TextBlock.ForegroundProperty, isSuccess ? "SuccessFgBrush" : "WarningFgBrush");
         _txtToast.Text = message;
         _toastBanner.Visibility = Visibility.Visible;
+    }
+
+    private async Task ToggleProfileEnabledAsync(AdProfile profile, bool enabled)
+    {
+        if (_previewData is not null)
+            return;
+
+        try
+        {
+            profile.Enabled = enabled;
+            _vault.SaveProfile(profile, plainTextPassword: null);
+            await RunSyncAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowToast(ex.Message, isSuccess: false);
+        }
+    }
+
+    private async Task EditProfileAsync(AdProfile profile)
+    {
+        if (_previewData is not null)
+            return;
+
+        try
+        {
+            var dlg = new AddProfileWindow(existingProfile: profile) { Owner = this };
+            if (dlg.ShowDialog() != true || dlg.CreatedProfile is null)
+                return;
+
+            _vault.SaveProfile(dlg.CreatedProfile, dlg.EnteredPassword);
+            await RunSyncAsync();
+            ShowToast(AppLanguage.L($"AD-Profil {dlg.CreatedProfile.Upn} aktualisiert.", $"Updated AD profile {dlg.CreatedProfile.Upn}."));
+        }
+        catch (Exception ex)
+        {
+            ShowToast(ex.Message, isSuccess: false);
+        }
     }
 
     private async Task RemoveProfileAsync(AdProfile profile)
@@ -623,22 +770,32 @@ public partial class MainWindow : Window
         if (_previewData is not null)
             return;
 
-        var confirm = MessageBox.Show(
-            this,
-            AppLanguage.L(
-                $"Soll das AD-Profil '{profile.Upn}' ({profile.Realm}) inklusive Session-Tickets und System-Routing entfernt werden?",
-                $"Remove AD profile '{profile.Upn}' ({profile.Realm}) including session tickets and system routing?"),
-            AppLanguage.L("Profil entfernen", "Remove Profile"),
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question);
+        try
+        {
+            var confirm = MessageBox.Show(
+                this,
+                AppLanguage.L(
+                    $"Soll das AD-Profil '{profile.Upn}' ({profile.Realm}) inklusive Session-Tickets und System-Routing entfernt werden?",
+                    $"Remove AD profile '{profile.Upn}' ({profile.Realm}) including session tickets and system routing?"),
+                AppLanguage.L("Profil entfernen", "Remove Profile"),
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
 
-        if (confirm != MessageBoxResult.Yes)
-            return;
+            if (confirm != MessageBoxResult.Yes)
+                return;
 
-        var coordinator = new MultiAdSyncCoordinator(_vault, _lsaManager);
-        await coordinator.RemoveProfileCompletelyAsync(profile.Id);
-        await RunSyncAsync();
-        ShowToast(AppLanguage.L($"Profil {profile.Upn} entfernt.", $"Removed profile {profile.Upn}."));
+            var (removed, msg, updatedReport) = await _removeCallback(profile.Id);
+            if (updatedReport is not null)
+                _lastReport = updatedReport;
+            RefreshProfilesView();
+            RefreshTickets();
+            await RefreshLiveServiceStatusAsync();
+            ShowToast(msg, isSuccess: removed && (_lastReport?.ServicePolicySynced ?? true));
+        }
+        catch (Exception ex)
+        {
+            ShowToast(ex.Message, isSuccess: false);
+        }
     }
 
     private async Task RunSyncAsync()
@@ -652,8 +809,24 @@ public partial class MainWindow : Window
             _lastReport = await _syncCallback();
             RefreshProfilesView();
             RefreshTickets();
-            RefreshDiagnostics();
-            ShowToast(AppLanguage.L("Synchronisation mit LSA Kerberos & System-Service abgeschlossen.", "Synchronization with LSA Kerberos & System Service completed."));
+            await RefreshLiveServiceStatusAsync();
+
+            var allOk = _lastReport.ServicePolicySynced && _lastReport.Profiles.All(p => p.OverallSuccess);
+            if (allOk)
+            {
+                ShowToast(AppLanguage.L("Synchronisation mit LSA Kerberos & System-Service abgeschlossen.", "Synchronization with LSA Kerberos & System Service completed."));
+            }
+            else
+            {
+                var detail = !_lastReport.ServicePolicySynced
+                    ? _lastReport.ServicePolicyMessage
+                    : AppLanguage.L("Mindestens ein Profil meldet einen Fehler.", "At least one profile reported an error.");
+                ShowToast(AppLanguage.L($"Synchronisation mit Warnung: {detail}", $"Sync completed with warning: {detail}"), isSuccess: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(AppLanguage.L($"Sync-Fehler: {ex.Message}", $"Sync error: {ex.Message}"), isSuccess: false);
         }
         finally
         {
@@ -661,7 +834,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnNavChanged(object sender, RoutedEventArgs e)
+    private async void OnNavChanged(object sender, RoutedEventArgs e)
     {
         if (_viewProfiles is null || _viewTickets is null || _viewDiagnostics is null)
             return;
@@ -669,6 +842,9 @@ public partial class MainWindow : Window
         _viewProfiles.Visibility = _navProfiles.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         _viewTickets.Visibility = _navTickets.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         _viewDiagnostics.Visibility = _navDiagnostics.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_navDiagnostics.IsChecked == true)
+            await RefreshLiveServiceStatusAsync();
     }
 
     private void OnLanguageRadioChanged(object sender, RoutedEventArgs e)
@@ -683,6 +859,11 @@ public partial class MainWindow : Window
     private void OnToggleThemeClick(object sender, RoutedEventArgs e)
     {
         ThemePalette.Apply(!ThemePalette.IsDark);
+        UpdateThemeIcon();
+    }
+
+    private void UpdateThemeIcon()
+    {
         _pathThemeIcon.Data = ThemePalette.IsDark
             ? Geometry.Parse("M8,3 V1 M8,15 V13 M3,8 H1 M15,8 H13 M4.5,4.5 L3.1,3.1 M12.9,12.9 L11.5,11.5 M11.5,4.5 L12.9,3.1 M3.1,12.9 L4.5,11.5 M8,11 A3,3 0 1 0 8,5 A3,3 0 1 0 8,11 Z")
             : Geometry.Parse("M8,1 A7,7 0 1 0 15,8 A5.2,5.2 0 1 1 8,1 Z");
@@ -693,13 +874,19 @@ public partial class MainWindow : Window
         if (_previewData is not null)
             return;
 
-        var dlg = new AddProfileWindow { Owner = this };
-        if (dlg.ShowDialog() != true || dlg.CreatedProfile is null)
-            return;
+        try
+        {
+            var dlg = new AddProfileWindow { Owner = this };
+            if (dlg.ShowDialog() != true || dlg.CreatedProfile is null)
+                return;
 
-        _vault.SaveProfile(dlg.CreatedProfile, dlg.EnteredPassword);
-        await RunSyncAsync();
-        ShowToast(AppLanguage.L($"AD-Profil {dlg.CreatedProfile.Upn} gespeichert und synchronisiert.", $"Saved and synced AD profile {dlg.CreatedProfile.Upn}."));
+            _vault.SaveProfile(dlg.CreatedProfile, dlg.EnteredPassword);
+            await RunSyncAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowToast(ex.Message, isSuccess: false);
+        }
     }
 
     private async void OnSyncClick(object sender, RoutedEventArgs e) => await RunSyncAsync();
@@ -735,8 +922,14 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var key = Registry.LocalMachine.OpenSubKey(CredentialProviderRegKey);
-            return key is not null;
+            using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var cpKey = hklm.OpenSubKey(CredentialProviderRegKey);
+            if (cpKey is null)
+                return false;
+
+            using var clsidKey = Registry.ClassesRoot.OpenSubKey($@"CLSID\{CredentialProviderClsid}\InprocServer32");
+            var dllPath = clsidKey?.GetValue(null) as string;
+            return !string.IsNullOrWhiteSpace(dllPath) && File.Exists(dllPath);
         }
         catch
         {
@@ -748,7 +941,10 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var key = Registry.LocalMachine.OpenSubKey(LockscreenRegKey);
+            using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var key = hklm.OpenSubKey(LockscreenRegKey);
+            if (key?.GetValue("Domains") is string[] arr && arr.Length > 0)
+                return string.Join(", ", arr);
             return key?.GetValue("Domains") as string ?? string.Empty;
         }
         catch

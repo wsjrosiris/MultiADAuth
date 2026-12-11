@@ -14,10 +14,36 @@ public partial class App : Application
         base.OnStartup(e);
         ThemePalette.Apply(dark: false);
 
-        if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--capture-screenshots", StringComparison.OrdinalIgnoreCase))
+        if (e.Args.Length > 0)
         {
-            var exitCode = ScreenshotExporter.ExportAll(e.Args[1]);
-            Shutdown(exitCode);
+            if (string.Equals(e.Args[0], "--capture-screenshots", StringComparison.OrdinalIgnoreCase))
+            {
+                if (e.Args.Length < 2 || string.IsNullOrWhiteSpace(e.Args[1]))
+                {
+                    Shutdown(1);
+                    return;
+                }
+
+                try
+                {
+                    var exitCode = ScreenshotExporter.ExportAll(e.Args[1]);
+                    Shutdown(exitCode);
+                }
+                catch
+                {
+                    Shutdown(1);
+                }
+                return;
+            }
+
+            MessageBox.Show(
+                AppLanguage.L(
+                    $"Unbekanntes Startargument: {e.Args[0]}",
+                    $"Unknown startup argument: {e.Args[0]}"),
+                "Multi-AD Auth",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            Shutdown(1);
             return;
         }
 

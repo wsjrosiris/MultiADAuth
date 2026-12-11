@@ -22,6 +22,7 @@ public static class AppLanguage
 {
     private static readonly Lock SyncLock = new();
     private static AppLanguageKind? _override;
+    private static bool _checkedPersisted;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public static string DefaultSettingsPath => Path.Combine(
@@ -42,11 +43,15 @@ public static class AppLanguage
                 if (TryParse(envLang, out var envKind))
                     return envKind;
 
-                var persisted = LoadPersistedLanguage(DefaultSettingsPath);
-                if (persisted.HasValue)
+                if (!_checkedPersisted)
                 {
-                    _override = persisted;
-                    return persisted.Value;
+                    _checkedPersisted = true;
+                    var persisted = LoadPersistedLanguage(DefaultSettingsPath);
+                    if (persisted.HasValue)
+                    {
+                        _override = persisted;
+                        return persisted.Value;
+                    }
                 }
 
                 return DetectOsLanguage();
@@ -72,6 +77,7 @@ public static class AppLanguage
         lock (SyncLock)
         {
             _override = language;
+            _checkedPersisted = language.HasValue;
         }
     }
 
@@ -127,6 +133,18 @@ public static class AppLanguage
 
         var code = language == AppLanguageKind.German ? "de" : "en";
         var json = JsonSerializer.Serialize(new UserUiSettings { Language = code }, JsonOptions);
-        File.WriteAllText(settingsPath, json);
+        var tempPath = $"{settingsPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, settingsPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { /* ignore */ }
+            }
+        }
     }
 }

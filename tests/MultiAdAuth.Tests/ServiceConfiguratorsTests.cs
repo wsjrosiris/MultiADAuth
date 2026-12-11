@@ -56,6 +56,21 @@ public sealed class ServiceConfiguratorsTests
                 .ToArray();
         }
 
+        public string[] GetValueNames(string subKeyPath)
+            => _keys.TryGetValue(subKeyPath, out var dict) ? dict.Keys.ToArray() : [];
+
+        public bool IsSubKeyEmpty(string subKeyPath)
+        {
+            var hasValues = _keys.TryGetValue(subKeyPath, out var dict) && dict.Count > 0;
+            var hasSubKeys = GetSubKeyNames(subKeyPath).Length > 0;
+            return !hasValues && !hasSubKeys;
+        }
+
+        public void EnsureAdminOnlySubKey(string subKeyPath)
+        {
+            GetOrCreate(subKeyPath);
+        }
+
         private object? TryGet(string path, string name)
             => _keys.TryGetValue(path, out var dict) && dict.TryGetValue(name, out var val) ? val : null;
 
@@ -209,5 +224,57 @@ public sealed class ServiceConfiguratorsTests
     {
         var info = MachineJoinInfo.Detect();
         Assert.NotEqual(MachineJoinKind.Unknown, info.Kind);
+    }
+
+    [Fact]
+    public void Configurators_SanitizeUnsafeWildcardsAndCleanStaleLockscreenDomains()
+    {
+        var reg = new InMemoryRegistryStore();
+        var lockscreen = new LockscreenRegistryConfigurator(reg);
+        lockscreen.SyncConfiguredDomains([
+            new RealmSystemConfig { Realm = "CORP-B.LOCAL", DnsDomain = "corp-b.local", Enabled = true }
+        ]);
+        Assert.Contains("corp-b.local", reg.GetMultiString(@"SOFTWARE\MultiAdAuth\Lockscreen", "Domains"));
+
+        lockscreen.ClearAllManaged();
+        Assert.DoesNotContain("corp-b.local", reg.GetMultiString(@"SOFTWARE\MultiAdAuth\Lockscreen", "Domains"));
+
+        var browser = new BrowserPolicyConfigurator(reg);
+        var allowed = browser.SyncAllowlist([
+            new RealmSystemConfig
+            {
+                Realm = "CORP-B.LOCAL",
+                DnsDomain = "corp-b.local",
+                HostPatterns = ["*", "evil.com,injected.com", "*.corp-b.local"],
+                EnableBrowserAllowlist = true,
+                Enabled = true
+            }
+        ]);
+        Assert.DoesNotContain("*", allowed);
+        Assert.DoesNotContain("evil.com,injected.com", allowed);
+        Assert.Contains("*.corp-b.local", allowed);
+
+        var flushes = 0;
+        var nrpt = new NrptConfigurator(reg, () => flushes++);
+        nrpt.SyncNrptRules([
+            new RealmSystemConfig
+            {
+                Realm = "CORP-B.LOCAL",
+                DnsDomain = "corp-b.local",
+                HostPatterns = ["*.", "app.corp-b.local"],
+                DnsServers = ["10", "172.28.0.11"],
+                EnableNrpt = true,
+                Enabled = true
+            }
+        ]);
+        var names = reg.GetMultiString(@"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\MultiAdAuth_CORP-B.LOCAL", "Name");
+        Assert.DoesNotContain(".", names);
+        Assert.Contains(".corp-b.local", names);
+        Assert.Equal("172.28.0.11", reg.GetString(@"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\MultiAdAuth_CORP-B.LOCAL", "GenericDNSServers"));
+        Assert.Equal(1, flushes);
+        nrpt.ClearAllManaged();
+        Assert.Equal(2, flushes);
+        nrpt.ClearAllManaged(); // No-op second clear should not flush again
+        Assert.Equal(2, flushes);
     }
 }

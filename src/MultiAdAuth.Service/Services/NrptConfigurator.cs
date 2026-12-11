@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using MultiAdAuth.Core.Models;
 using MultiAdAuth.Core.Services;
 
@@ -26,7 +27,7 @@ public sealed class NrptConfigurator
 
     public IReadOnlyList<string> SyncNrptRules(IReadOnlyList<RealmSystemConfig> realms)
     {
-        var desiredRules = new Dictionary<string, (string[] Names, string Servers)>(StringComparer.OrdinalIgnoreCase);
+        var accRules = new Dictionary<string, (HashSet<string> Names, HashSet<string> Servers)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var cfg in realms)
         {
@@ -35,7 +36,7 @@ public sealed class NrptConfigurator
 
             var validServers = cfg.DnsServers
                 .Select(s => s.Trim())
-                .Where(s => IPAddress.TryParse(s, out _))
+                .Where(IsValidDnsServerIp)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
@@ -45,31 +46,57 @@ public sealed class NrptConfigurator
             var realmKey = KerberosRegistryConfigurator.NormalizeSafeRealm(cfg.Realm);
             var ruleName = RulePrefix + realmKey;
 
-            var namespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!accRules.TryGetValue(ruleName, out var bucket))
+            {
+                bucket = (new HashSet<string>(StringComparer.OrdinalIgnoreCase), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                accRules[ruleName] = bucket;
+            }
+
             if (!string.IsNullOrWhiteSpace(cfg.DnsDomain))
             {
-                var d = cfg.DnsDomain.Trim().TrimEnd('.').ToLowerInvariant();
-                namespaces.Add("." + d);
+                var d = cfg.DnsDomain.Trim().TrimStart('*', '.').TrimEnd('.').ToLowerInvariant();
+                if (!string.IsNullOrEmpty(d) && !d.Contains('\\') && !d.Contains('/'))
+                    bucket.Names.Add("." + d);
             }
 
             foreach (var raw in cfg.HostPatterns)
             {
                 var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
+                if (string.IsNullOrEmpty(p) || p == "*" || p.Contains('\\') || p.Contains('/'))
+                    continue;
+
                 if (p.StartsWith("*.", StringComparison.Ordinal))
-                    namespaces.Add(p[1..]); // .domain.tld
+                {
+                    var suffix = p[2..];
+                    if (!string.IsNullOrEmpty(suffix) && !suffix.Contains('*'))
+                        bucket.Names.Add("." + suffix);
+                }
                 else if (p.StartsWith(".", StringComparison.Ordinal))
-                    namespaces.Add(p);
-                else if (!string.IsNullOrEmpty(p))
-                    namespaces.Add(p);
+                {
+                    var suffix = p[1..];
+                    if (!string.IsNullOrEmpty(suffix) && !suffix.Contains('*'))
+                        bucket.Names.Add(p);
+                }
+                else if (!p.Contains('*'))
+                {
+                    bucket.Names.Add(p);
+                }
             }
 
-            if (namespaces.Count > 0)
-            {
-                desiredRules[ruleName] = (
-                    namespaces.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray(),
-                    string.Join(';', validServers));
-            }
+            foreach (var srv in validServers)
+                bucket.Servers.Add(srv);
         }
+
+        var desiredRules = accRules
+            .Where(kvp => kvp.Value.Names.Count > 0 && kvp.Value.Servers.Count > 0)
+            .ToDictionary(
+                kvp => kvp.Key,
+                kvp => (
+                    Names: kvp.Value.Names.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray(),
+                    Servers: string.Join(';', kvp.Value.Servers.OrderBy(s => s, StringComparer.OrdinalIgnoreCase))),
+                StringComparer.OrdinalIgnoreCase);
+
+        var changed = false;
 
         // Remove stale MultiAdAuth_* rules
         foreach (var subKey in _registry.GetSubKeyNames(DnsPolicyConfigBase))
@@ -78,6 +105,7 @@ public sealed class NrptConfigurator
                 !desiredRules.ContainsKey(subKey))
             {
                 _registry.DeleteSubKeyTree($@"{DnsPolicyConfigBase}\{subKey}");
+                changed = true;
             }
         }
 
@@ -88,9 +116,11 @@ public sealed class NrptConfigurator
             _registry.SetMultiString(path, "Name", names);
             _registry.SetString(path, "GenericDNSServers", servers);
             _registry.SetDword(path, "ConfigOptions", DnsConfigPolicyGeneric);
+            changed = true;
         }
 
-        _flushDnsCache();
+        if (changed)
+            _flushDnsCache();
 
         return desiredRules.Select(kvp => $"{kvp.Key} ({string.Join(", ", kvp.Value.Names)} -> {kvp.Value.Servers})").ToList();
     }
@@ -98,5 +128,16 @@ public sealed class NrptConfigurator
     public void ClearAllManaged()
     {
         SyncNrptRules([]);
+    }
+
+    private static bool IsValidDnsServerIp(string candidate)
+    {
+        if (!IPAddress.TryParse(candidate, out var ip))
+            return false;
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+            return candidate.Count(c => c == '.') == 3;
+
+        return ip.AddressFamily == AddressFamily.InterNetworkV6 && candidate.Contains(':');
     }
 }

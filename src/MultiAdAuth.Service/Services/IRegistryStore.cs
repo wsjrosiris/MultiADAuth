@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.Win32;
 
 namespace MultiAdAuth.Service.Services;
@@ -13,6 +15,9 @@ public interface IRegistryStore
     void DeleteValue(string subKeyPath, string valueName);
     void DeleteSubKeyTree(string subKeyPath);
     string[] GetSubKeyNames(string subKeyPath);
+    string[] GetValueNames(string subKeyPath);
+    bool IsSubKeyEmpty(string subKeyPath);
+    void EnsureAdminOnlySubKey(string subKeyPath);
 }
 
 public sealed class WindowsRegistryStore : IRegistryStore
@@ -80,5 +85,40 @@ public sealed class WindowsRegistryStore : IRegistryStore
         using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = baseKey.OpenSubKey(subKeyPath, writable: false);
         return key?.GetSubKeyNames() ?? [];
+    }
+
+    public string[] GetValueNames(string subKeyPath)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.OpenSubKey(subKeyPath, writable: false);
+        return key?.GetValueNames() ?? [];
+    }
+
+    public bool IsSubKeyEmpty(string subKeyPath)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.OpenSubKey(subKeyPath, writable: false);
+        return key is null || (key.ValueCount == 0 && key.SubKeyCount == 0);
+    }
+
+    public void EnsureAdminOnlySubKey(string subKeyPath)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.CreateSubKey(subKeyPath, writable: true);
+        var sec = new RegistrySecurity();
+        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        sec.AddAccessRule(new RegistryAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            RegistryRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        sec.AddAccessRule(new RegistryAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            RegistryRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        key.SetAccessControl(sec);
     }
 }

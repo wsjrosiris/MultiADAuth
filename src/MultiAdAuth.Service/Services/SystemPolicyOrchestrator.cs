@@ -43,22 +43,23 @@ public sealed class SystemPolicyOrchestrator
         };
     }
 
-    public ServiceResponse HandleRequest(ServiceRequest request, string? callerIdentity = null, bool callerIsPrivileged = true)
-        => HandleRequestAsync(request, callerIdentity, callerIsPrivileged).GetAwaiter().GetResult();
+    public ServiceResponse HandleRequest(ServiceRequest request, string? callerIdentity = null, bool callerIsPrivileged = true, string? callerSid = null)
+        => HandleRequestAsync(request, callerIdentity, callerIsPrivileged, CancellationToken.None, callerSid).GetAwaiter().GetResult();
 
     public async Task<ServiceResponse> HandleRequestAsync(
         ServiceRequest request,
         string? callerIdentity = null,
         bool callerIsPrivileged = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? callerSid = null)
     {
         // Fast, user-scoped claim does not need the global HKLM sync gate
         if (request.Command == ServiceCommand.ClaimLogonHandoff)
         {
-            if (string.IsNullOrWhiteSpace(callerIdentity))
+            if (string.IsNullOrWhiteSpace(callerIdentity) && string.IsNullOrWhiteSpace(callerSid))
                 return new ServiceResponse { Success = false, Message = "Caller identity could not be verified." };
 
-            var payload = _handoffStore.Claim(callerIdentity);
+            var payload = _handoffStore.Claim(callerIdentity ?? string.Empty, callerSid);
             return payload is null
                 ? new ServiceResponse { Success = false, Message = "No pending SSO handoff for this user." }
                 : new ServiceResponse { Success = true, Message = "SSO handoff claimed.", HandoffPayload = payload };
@@ -103,12 +104,40 @@ public sealed class SystemPolicyOrchestrator
 
                     case ServiceCommand.SyncAll:
                     {
-                        var response = ApplyRealmSyncLocked(request.Realms);
-                        _lockscreen.SyncConfiguredDomains(request.Realms);
+                        var effectiveRealms = callerIsPrivileged
+                            ? request.Realms
+                            : request.Realms.Select(r => new RealmSystemConfig
+                            {
+                                ProfileId = r.ProfileId,
+                                Realm = r.Realm,
+                                DnsDomain = r.DnsDomain,
+                                HostPatterns = r.HostPatterns,
+                                KdcAddresses = r.KdcAddresses,
+                                KdcProxyUrl = r.KdcProxyUrl,
+                                DnsServers = r.DnsServers,
+                                EnableBrowserAllowlist = r.EnableBrowserAllowlist,
+                                EnableNrpt = r.EnableNrpt,
+                                EnableZoneMap = r.EnableZoneMap,
+                                EnableWinRmTrustedHosts = r.EnableWinRmTrustedHosts,
+                                EnableCredSspDelegation = false,
+                                Enabled = r.Enabled
+                            }).ToList();
+
+                        var response = ApplyRealmSyncLocked(effectiveRealms);
+                        _lockscreen.SyncConfiguredDomains(effectiveRealms);
                         return response;
                     }
 
                     case ServiceCommand.SetLockscreenDomains:
+                        if (!callerIsPrivileged)
+                        {
+                            return new ServiceResponse
+                            {
+                                Success = false,
+                                Message = "SetLockscreenDomains is restricted to SYSTEM / Administrators."
+                            };
+                        }
+
                         _lockscreen.SetLockscreenDomains(request.LockscreenDomains ?? []);
                         return new ServiceResponse
                         {
@@ -118,6 +147,15 @@ public sealed class SystemPolicyOrchestrator
                         };
 
                     case ServiceCommand.RemoveRealm:
+                        if (!callerIsPrivileged)
+                        {
+                            return new ServiceResponse
+                            {
+                                Success = false,
+                                Message = "RemoveRealm is restricted to SYSTEM / Administrators."
+                            };
+                        }
+
                         if (string.IsNullOrWhiteSpace(request.RealmToRemove))
                         {
                             return new ServiceResponse
@@ -140,10 +178,20 @@ public sealed class SystemPolicyOrchestrator
                         };
 
                     case ServiceCommand.ClearAllManaged:
+                        if (!callerIsPrivileged)
+                        {
+                            return new ServiceResponse
+                            {
+                                Success = false,
+                                Message = "ClearAllManaged is restricted to SYSTEM / Administrators."
+                            };
+                        }
+
                         _kerberos.ClearAllManaged();
                         _browser.ClearAllManaged();
                         _nrpt.ClearAllManaged();
                         _workgroup.ClearAllManaged();
+                        _lockscreen.ClearAllManaged();
                         _latestStatus = new ServiceStatusInfo
                         {
                             IsElevated = IsProcessElevated(),
@@ -179,7 +227,7 @@ public sealed class SystemPolicyOrchestrator
                 {
                     Success = false,
                     Message = $"Service error: {ex.Message}",
-                    ErrorDetail = ex.ToString()
+                    ErrorDetail = ex.Message
                 };
             }
         }
@@ -248,7 +296,7 @@ public sealed class SystemPolicyOrchestrator
                 _syncGate.Release();
             }
 
-            _handoffStore.Store(local.LocalUsername, adProfile, authReq.Password);
+            _handoffStore.Store(local.LocalUsername, adProfile, authReq.Password, localUserSid: local.LocalUserSid);
 
             return new ServiceResponse
             {
@@ -271,7 +319,7 @@ public sealed class SystemPolicyOrchestrator
             {
                 Success = false,
                 Message = $"Lokales Konto konnte nicht bereitgestellt werden: {ex.Message}",
-                ErrorDetail = ex.ToString()
+                ErrorDetail = ex.Message
             };
         }
     }

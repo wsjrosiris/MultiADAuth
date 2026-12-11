@@ -61,14 +61,30 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
 
         string effectiveUser;
         string effectiveDomain;
+        var selectedDomain = (domain ?? string.Empty).Trim();
         if (username.Contains('@') || username.Contains('\\'))
         {
-            (effectiveUser, effectiveDomain) = AdProfile.ParseIdentity(username, domain);
+            try
+            {
+                (effectiveUser, effectiveDomain) = AdProfile.ParseIdentity(username, selectedDomain);
+            }
+            catch (ArgumentException ex)
+            {
+                return new AdAuthVerificationResult(false, string.Empty, string.Empty, string.Empty, string.Empty, [], ex.Message);
+            }
+
+            if (!string.IsNullOrWhiteSpace(selectedDomain) &&
+                !effectiveDomain.Equals(selectedDomain, StringComparison.OrdinalIgnoreCase))
+            {
+                return new AdAuthVerificationResult(false, string.Empty, string.Empty, string.Empty, string.Empty, [],
+                    de ? $"UPN-Domäne '{effectiveDomain}' stimmt nicht mit der gewählten Domäne '{selectedDomain}' überein."
+                       : $"Identity domain '{effectiveDomain}' does not match selected domain '{selectedDomain}'.");
+            }
         }
         else
         {
             effectiveUser = username.Trim();
-            effectiveDomain = domain.Trim();
+            effectiveDomain = selectedDomain;
         }
 
         if (string.IsNullOrWhiteSpace(effectiveDomain))
@@ -78,8 +94,24 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
                    : "Please select or enter a target domain, or sign in using a UPN (user@domain.tld).");
         }
 
-        var dnsDomain = effectiveDomain.ToLowerInvariant();
-        var realm = effectiveDomain.ToUpperInvariant();
+        var dnsDomain = effectiveDomain.Trim().TrimEnd('.').ToLowerInvariant();
+        if (dnsDomain.Contains('\\') || dnsDomain.Contains('/') || dnsDomain.Contains("..", StringComparison.Ordinal))
+        {
+            return new AdAuthVerificationResult(false, string.Empty, string.Empty, string.Empty, string.Empty, [],
+                de ? "Ungültiger Domänenname." : "Invalid domain name.");
+        }
+
+        var configuredDomains = _registry.GetMultiString(LockscreenRegBase, "Domains");
+        var allowCustom = (_registry.GetDword(LockscreenRegBase, "AllowArbitraryDomains") ?? 0) == 1;
+        if (configuredDomains.Length > 0 && !allowCustom &&
+            !configuredDomains.Any(d => d.Equals(dnsDomain, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new AdAuthVerificationResult(false, string.Empty, string.Empty, string.Empty, string.Empty, [],
+                de ? $"Die Domäne '{dnsDomain}' ist nicht für die Lockscreen-Anmeldung freigegeben."
+                   : $"Domain '{dnsDomain}' is not allowed for lockscreen sign-in.");
+        }
+
+        var realm = KerberosRegistryConfigurator.NormalizeSafeRealm(dnsDomain);
         var upn = $"{effectiveUser}@{dnsDomain}";
 
         // Collect candidate DC / KDC targets
@@ -98,27 +130,13 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
         var distinctTargets = targets.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         Exception? lastNetworkError = null;
+        var allowLdap389Fallback = (_registry.GetDword(LockscreenRegBase, "AllowLdap389Fallback") ?? 1) == 1;
         foreach (var host in distinctTargets)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // 1) Try LDAP over 389 with Negotiate (SSPI encrypted/signed bind without requiring local CA trust)
-            var (ok, invalidCreds, err) = TryLdapBind(host, 389, useSsl: false, AuthType.Negotiate, effectiveUser, dnsDomain, password);
-            if (ok)
-            {
-                SaveOfflineVerifierIfEnabled(upn, password);
-                return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets,
-                    de ? "AD-Anmeldung erfolgreich." : "AD authentication succeeded.");
-            }
-            if (invalidCreds)
-            {
-                return new AdAuthVerificationResult(false, upn, effectiveUser, realm, dnsDomain, distinctTargets,
-                    de ? "Ungültiger Benutzername oder falsches Passwort für diese AD-Domäne."
-                       : "Invalid username or password for this AD domain.");
-            }
-
-            // 2) Try LDAPS over 636
-            (ok, invalidCreds, err) = TryLdapBind(host, 636, useSsl: true, AuthType.Negotiate, effectiveUser, dnsDomain, password);
+            // 1) Prefer LDAPS over port 636
+            var (ok, invalidCreds, err) = TryLdapBind(host, 636, useSsl: true, AuthType.Negotiate, effectiveUser, dnsDomain, password);
             if (ok)
             {
                 SaveOfflineVerifierIfEnabled(upn, password);
@@ -133,6 +151,26 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
             }
 
             lastNetworkError = err;
+
+            // 2) Fallback to LDAP 389 with SSPI Negotiate Signing & Sealing (for untrusted DCs without public CA certs)
+            if (allowLdap389Fallback)
+            {
+                (ok, invalidCreds, err) = TryLdapBind(host, 389, useSsl: false, AuthType.Negotiate, effectiveUser, dnsDomain, password);
+                if (ok)
+                {
+                    SaveOfflineVerifierIfEnabled(upn, password);
+                    return new AdAuthVerificationResult(true, upn, effectiveUser, realm, dnsDomain, distinctTargets,
+                        de ? "AD-Anmeldung erfolgreich." : "AD authentication succeeded.");
+                }
+                if (invalidCreds)
+                {
+                    return new AdAuthVerificationResult(false, upn, effectiveUser, realm, dnsDomain, distinctTargets,
+                        de ? "Ungültiger Benutzername oder falsches Passwort für diese AD-Domäne."
+                           : "Invalid username or password for this AD domain.");
+                }
+
+                lastNetworkError = err;
+            }
         }
 
         // Optional offline cached fallback if DC unreachable
@@ -212,11 +250,22 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
         if ((_registry.GetDword(LockscreenRegBase, "AllowOfflineCachedLogon") ?? 1) != 1)
             return;
 
+        _registry.EnsureAdminOnlySubKey(OfflineCacheBase);
         var salt = RandomNumberGenerator.GetBytes(16);
         var hash = Rfc2898DeriveBytes.Pbkdf2(password, salt, 100_000, HashAlgorithmName.SHA256, 32);
         var payload = $"{Convert.ToBase64String(salt)}:{Convert.ToBase64String(hash)}";
-        var cipher = ProtectedData.Protect(Encoding.UTF8.GetBytes(payload), OfflineEntropy, DataProtectionScope.LocalMachine);
-        _registry.SetString(OfflineCacheBase, upn.ToLowerInvariant(), Convert.ToBase64String(cipher));
+        var payloadBytes = Encoding.UTF8.GetBytes(payload);
+        try
+        {
+            var cipher = ProtectedData.Protect(payloadBytes, OfflineEntropy, DataProtectionScope.CurrentUser);
+            _registry.SetString(OfflineCacheBase, upn.ToLowerInvariant(), Convert.ToBase64String(cipher));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payloadBytes);
+            CryptographicOperations.ZeroMemory(hash);
+            CryptographicOperations.ZeroMemory(salt);
+        }
     }
 
     private bool TryVerifyOffline(string upn, string password)
@@ -228,9 +277,23 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
         if (string.IsNullOrWhiteSpace(cipherB64))
             return false;
 
+        byte[]? plainBytes = null;
         try
         {
-            var plainBytes = ProtectedData.Unprotect(Convert.FromBase64String(cipherB64), OfflineEntropy, DataProtectionScope.LocalMachine);
+            var rawCipher = Convert.FromBase64String(cipherB64);
+            try
+            {
+                plainBytes = ProtectedData.Unprotect(rawCipher, OfflineEntropy, DataProtectionScope.CurrentUser);
+            }
+            catch (CryptographicException)
+            {
+                // Legacy pre-hardening fallback; upgrade to CurrentUser on success
+                plainBytes = ProtectedData.Unprotect(rawCipher, OfflineEntropy, DataProtectionScope.LocalMachine);
+                _registry.EnsureAdminOnlySubKey(OfflineCacheBase);
+                var upgraded = ProtectedData.Protect(plainBytes, OfflineEntropy, DataProtectionScope.CurrentUser);
+                _registry.SetString(OfflineCacheBase, upn.ToLowerInvariant(), Convert.ToBase64String(upgraded));
+            }
+
             var payload = Encoding.UTF8.GetString(plainBytes);
             var parts = payload.Split(':');
             if (parts.Length != 2)
@@ -239,11 +302,23 @@ public sealed class LdapAdAuthenticator : IAdAuthenticator
             var salt = Convert.FromBase64String(parts[0]);
             var expected = Convert.FromBase64String(parts[1]);
             var actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, 100_000, HashAlgorithmName.SHA256, 32);
-            return CryptographicOperations.FixedTimeEquals(expected, actual);
+            try
+            {
+                return CryptographicOperations.FixedTimeEquals(expected, actual);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(actual);
+            }
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (plainBytes is not null)
+                CryptographicOperations.ZeroMemory(plainBytes);
         }
     }
 }

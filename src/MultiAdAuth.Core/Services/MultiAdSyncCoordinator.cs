@@ -44,11 +44,26 @@ public sealed class MultiAdSyncCoordinator
         };
 
         // Clean disabled profiles from CredMan & LSA
+        var enabledRealms = enabledProfiles
+            .Select(p => p.Realm)
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var disabled in profiles.Where(p => !p.Enabled))
         {
             _credManSync.CleanupProfile(disabled.Id);
-            var (user, domain) = disabled.GetKerberosCredentialIdentity();
-            _lsaManager.RemoveExtraCredential(user, domain);
+            try
+            {
+                var (user, domain) = disabled.GetKerberosCredentialIdentity();
+                _lsaManager.RemoveExtraCredential(user, domain);
+            }
+            catch
+            {
+                // Ignore malformed identity on disabled profile
+            }
+
+            if (!string.IsNullOrWhiteSpace(disabled.Realm) && !enabledRealms.Contains(disabled.Realm))
+                _lsaManager.PurgeRealmTickets(disabled.Realm);
         }
 
         foreach (var profile in enabledProfiles)
@@ -62,7 +77,21 @@ public sealed class MultiAdSyncCoordinator
                 Realm = profile.Realm
             };
 
-            var password = _vault.GetDecryptedPassword(profile.Id);
+            string? password;
+            try
+            {
+                password = _vault.GetDecryptedPassword(profile.Id);
+            }
+            catch (Exception ex)
+            {
+                result.LsaKerberosOk = false;
+                result.LsaKerberosMessage = $"DPAPI decryption failed: {ex.Message}";
+                result.CredManOk = false;
+                result.CredManMessage = $"Skipped ({ex.Message}).";
+                report.Profiles.Add(result);
+                continue;
+            }
+
             if (string.IsNullOrEmpty(password))
             {
                 result.LsaKerberosOk = false;
@@ -75,13 +104,30 @@ public sealed class MultiAdSyncCoordinator
 
             if (profile.EnableKerberosInjection)
             {
-                var (user, domain) = profile.GetKerberosCredentialIdentity();
-                var lsaResult = _lsaManager.AddOrUpdateExtraCredential(user, domain, password);
-                result.LsaKerberosOk = lsaResult.Success;
-                result.LsaKerberosMessage = lsaResult.Message;
+                try
+                {
+                    var (user, domain) = profile.GetKerberosCredentialIdentity();
+                    var lsaResult = _lsaManager.AddOrUpdateExtraCredential(user, domain, password);
+                    result.LsaKerberosOk = lsaResult.Success;
+                    result.LsaKerberosMessage = lsaResult.Message;
+                }
+                catch (Exception ex)
+                {
+                    result.LsaKerberosOk = false;
+                    result.LsaKerberosMessage = ex.Message;
+                }
             }
             else
             {
+                try
+                {
+                    var (user, domain) = profile.GetKerberosCredentialIdentity();
+                    _lsaManager.RemoveExtraCredential(user, domain);
+                }
+                catch
+                {
+                    // Ignore malformed identity when cleaning up disabled injection
+                }
                 result.LsaKerberosOk = true;
                 result.LsaKerberosMessage = "Kerberos injection disabled by profile.";
             }
@@ -123,14 +169,28 @@ public sealed class MultiAdSyncCoordinator
         if (profile is null)
             return (false, "Profile not found.");
 
-        var (user, domain) = profile.GetKerberosCredentialIdentity();
-        _lsaManager.RemoveExtraCredential(user, domain);
-        _lsaManager.PurgeRealmTickets(profile.Realm);
+        try
+        {
+            var (user, domain) = profile.GetKerberosCredentialIdentity();
+            _lsaManager.RemoveExtraCredential(user, domain);
+        }
+        catch
+        {
+            // Ignore malformed identity during profile removal
+        }
+
         _credManSync.CleanupProfile(profileId);
         _vault.RemoveProfile(profileId);
 
+        var remainingEnabled = _vault.GetAllProfiles().Where(p => p.Enabled).ToList();
+        if (!string.IsNullOrWhiteSpace(profile.Realm) &&
+            !remainingEnabled.Any(p => p.Realm.Equals(profile.Realm, StringComparison.OrdinalIgnoreCase)))
+        {
+            _lsaManager.PurgeRealmTickets(profile.Realm);
+        }
+
         // Re-sync remaining realms to service so removed realm/patterns are cleaned from HKLM
-        var remaining = ToRealmSystemConfigs(_vault.GetAllProfiles().Where(p => p.Enabled));
+        var remaining = ToRealmSystemConfigs(remainingEnabled);
 
         var svcResp = await IpcClient.SendServiceRequestAsync(new ServiceRequest
         {
@@ -148,8 +208,16 @@ public sealed class MultiAdSyncCoordinator
         _credManSync.CleanupAllManaged();
         foreach (var profile in _vault.GetAllProfiles())
         {
-            var (user, domain) = profile.GetKerberosCredentialIdentity();
-            _lsaManager.RemoveExtraCredential(user, domain);
+            try
+            {
+                var (user, domain) = profile.GetKerberosCredentialIdentity();
+                _lsaManager.RemoveExtraCredential(user, domain);
+            }
+            catch
+            {
+                // Continue purging remaining profiles even if one identity is malformed
+            }
+
             if (!string.IsNullOrWhiteSpace(profile.Realm))
                 _lsaManager.PurgeRealmTickets(profile.Realm);
         }

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using MultiAdAuth.Core.Models;
@@ -24,47 +25,50 @@ public sealed class WindowsDnsSrvResolver : IDnsSrvResolver
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var results = new List<DnsSrvRecord>();
-        var status = DnsInterop.DnsQuery(
-            srvName,
-            DnsInterop.DnsTypeSrv,
-            DnsInterop.DnsQueryStandard,
-            IntPtr.Zero,
-            out var pRecordList,
-            IntPtr.Zero);
-
-        if (status != 0 || pRecordList == IntPtr.Zero)
-            return Task.FromResult<IReadOnlyList<DnsSrvRecord>>(results);
-
-        try
+        return Task.Run<IReadOnlyList<DnsSrvRecord>>(() =>
         {
-            var headerSize = Marshal.SizeOf<DnsInterop.DNS_RECORDW_HEADER>();
-            var current = pRecordList;
-            while (current != IntPtr.Zero)
+            var results = new List<DnsSrvRecord>();
+            var status = DnsInterop.DnsQuery(
+                srvName,
+                DnsInterop.DnsTypeSrv,
+                DnsInterop.DnsQueryStandard,
+                IntPtr.Zero,
+                out var pRecordList,
+                IntPtr.Zero);
+
+            if (status != 0 || pRecordList == IntPtr.Zero)
+                return results;
+
+            try
             {
-                var header = Marshal.PtrToStructure<DnsInterop.DNS_RECORDW_HEADER>(current);
-                if (header.wType == DnsInterop.DnsTypeSrv)
+                var headerSize = Marshal.SizeOf<DnsInterop.DNS_RECORDW_HEADER>();
+                var srvDataSize = Marshal.SizeOf<DnsInterop.DNS_SRV_DATAW>();
+                var current = pRecordList;
+                while (current != IntPtr.Zero)
                 {
-                    var srv = Marshal.PtrToStructure<DnsInterop.DNS_SRV_DATAW>(IntPtr.Add(current, headerSize));
-                    var host = srv.pNameTarget != IntPtr.Zero
-                        ? (Marshal.PtrToStringUni(srv.pNameTarget) ?? string.Empty).TrimEnd('.')
-                        : string.Empty;
-
-                    if (!string.IsNullOrEmpty(host))
+                    var header = Marshal.PtrToStructure<DnsInterop.DNS_RECORDW_HEADER>(current);
+                    if (header.wType == DnsInterop.DnsTypeSrv && header.wDataLength >= srvDataSize)
                     {
-                        results.Add(new DnsSrvRecord(host, srv.wPort, srv.wPriority, srv.wWeight));
-                    }
-                }
-                current = header.pNext;
-            }
-        }
-        finally
-        {
-            DnsInterop.DnsRecordListFree(pRecordList, DnsInterop.DnsFreeRecordList);
-        }
+                        var srv = Marshal.PtrToStructure<DnsInterop.DNS_SRV_DATAW>(IntPtr.Add(current, headerSize));
+                        var host = srv.pNameTarget != IntPtr.Zero
+                            ? (Marshal.PtrToStringUni(srv.pNameTarget) ?? string.Empty).TrimEnd('.')
+                            : string.Empty;
 
-        return Task.FromResult<IReadOnlyList<DnsSrvRecord>>(
-            results.OrderBy(r => r.Priority).ThenByDescending(r => r.Weight).ToList());
+                        if (!string.IsNullOrEmpty(host))
+                        {
+                            results.Add(new DnsSrvRecord(host, srv.wPort, srv.wPriority, srv.wWeight));
+                        }
+                    }
+                    current = header.pNext;
+                }
+            }
+            finally
+            {
+                DnsInterop.DnsRecordListFree(pRecordList, DnsInterop.DnsFreeRecordList);
+            }
+
+            return results.OrderBy(r => r.Priority).ThenByDescending(r => r.Weight).ToList();
+        }, cancellationToken);
     }
 }
 
@@ -79,6 +83,10 @@ public sealed class TcpSocketProbe : ITcpProbe
         {
             await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
             return client.Connected;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -172,7 +180,7 @@ public sealed class AdDiscoveryService
     public static IReadOnlyList<string> BuildDomainCandidates(string hostOrDomain)
     {
         var clean = hostOrDomain.Trim().TrimEnd('.').ToLowerInvariant();
-        if (string.IsNullOrEmpty(clean))
+        if (string.IsNullOrEmpty(clean) || IPAddress.TryParse(clean, out _))
             return [];
 
         var labels = clean.Split('.', StringSplitOptions.RemoveEmptyEntries);

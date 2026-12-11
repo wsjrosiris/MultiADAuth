@@ -58,7 +58,7 @@ internal static class ScreenshotExporter
             Profiles = [p1, p2],
             Report = new SyncReport
             {
-                SyncedAtUtc = DateTimeOffset.Now,
+                SyncedAtUtc = DateTimeOffset.UtcNow,
                 ServicePolicySynced = true,
                 ServicePolicyMessage = "2 AD realms synchronized (HostToRealm, Browser GPO, NRPT)",
                 Profiles =
@@ -130,14 +130,30 @@ internal static class ScreenshotExporter
 
         // 1. Agent Status EN
         AppLanguage.SetLanguage(AppLanguageKind.English);
-        var winEn = new MainWindow(vault, lsa, () => Task.FromResult(preview.Report!), () => { }, _ => { }, preview.Report, preview);
+        var winEn = new MainWindow(
+            vault,
+            lsa,
+            () => Task.FromResult(preview.Report!),
+            id => Task.FromResult<(bool, string, SyncReport?)>((false, string.Empty, preview.Report)),
+            () => { },
+            _ => { },
+            preview.Report,
+            preview);
         winEn.SetTestResourceAndEvaluate("https://app.corp-b.local/portal");
         RenderWindowToPng(winEn, Path.Combine(outputDirectory, "agent-status-en.png"));
         winEn.Close();
 
         // 2. Agent Status DE
         AppLanguage.SetLanguage(AppLanguageKind.German);
-        var winDe = new MainWindow(vault, lsa, () => Task.FromResult(preview.Report!), () => { }, _ => { }, preview.Report, preview);
+        var winDe = new MainWindow(
+            vault,
+            lsa,
+            () => Task.FromResult(preview.Report!),
+            id => Task.FromResult<(bool, string, SyncReport?)>((false, string.Empty, preview.Report)),
+            () => { },
+            _ => { },
+            preview.Report,
+            preview);
         winDe.SetTestResourceAndEvaluate(@"\\files.corp-b.local\share");
         RenderWindowToPng(winDe, Path.Combine(outputDirectory, "agent-status-de.png"));
         winDe.Close();

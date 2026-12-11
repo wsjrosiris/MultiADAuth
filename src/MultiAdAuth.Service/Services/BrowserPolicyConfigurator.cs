@@ -37,9 +37,12 @@ public sealed class BrowserPolicyConfigurator
 
             if (!string.IsNullOrWhiteSpace(realm.DnsDomain))
             {
-                var d = realm.DnsDomain.Trim().TrimEnd('.').ToLowerInvariant();
-                desiredPatterns.Add($"*.{d}");
-                desiredPatterns.Add(d);
+                var d = NormalizeBrowserDomain(realm.DnsDomain);
+                if (!string.IsNullOrEmpty(d))
+                {
+                    desiredPatterns.Add($"*.{d}");
+                    desiredPatterns.Add(d);
+                }
             }
         }
 
@@ -103,8 +106,30 @@ public sealed class BrowserPolicyConfigurator
             return string.Empty;
 
         var p = raw.Trim().TrimEnd('.').ToLowerInvariant();
+        if (p == "*" || p == "*." || p.Contains(',') || p.Contains(';') ||
+            p.Contains('\\') || p.Contains('/') || p.Any(char.IsWhiteSpace))
+        {
+            return string.Empty;
+        }
+
         if (p.StartsWith('.'))
-            return "*" + p;
-        return p;
+        {
+            var suffix = p[1..];
+            return string.IsNullOrEmpty(suffix) || suffix.Contains('*') ? string.Empty : "*." + suffix;
+        }
+
+        if (p.StartsWith("*.", StringComparison.Ordinal))
+        {
+            var suffix = p[2..];
+            return string.IsNullOrEmpty(suffix) || suffix.Contains('*') ? string.Empty : "*." + suffix;
+        }
+
+        return p.Contains('*') ? string.Empty : p;
+    }
+
+    private static string NormalizeBrowserDomain(string raw)
+    {
+        var d = NormalizeBrowserPattern(raw);
+        return d.StartsWith("*.", StringComparison.Ordinal) ? string.Empty : d;
     }
 }
